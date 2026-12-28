@@ -28,6 +28,7 @@ function showPage(id) {
   if (id === 'page-outbound-query') initObQueryPage();
   if (id === 'page-overview') loadOverview();
   if (id === 'page-inventory') initInventoryPage();
+  if (id === 'page-audit') loadAuditLogs(1);
 }
 
 // ===================== 仓库公共加载 =====================
@@ -1262,6 +1263,80 @@ async function doDeleteBackups() {
       showToast(data.msg || '删除失败', 'error');
     }
   });
+}
+
+// ===================== 审计日志（管理员） =====================
+
+let _auditPage = 1;
+const _AUDIT_PAGE_SIZE = 50;
+let _auditTotal = 0;
+
+async function loadAuditLogs(page = 1) {
+  _auditPage = Math.max(1, parseInt(page, 10) || 1);
+  const params = new URLSearchParams({
+    page: _auditPage,
+    page_size: _AUDIT_PAGE_SIZE,
+    module: document.getElementById('audit-module').value,
+    username: document.getElementById('audit-username').value.trim(),
+    date_start: document.getElementById('audit-start').value,
+    date_end: document.getElementById('audit-end').value,
+    keyword: document.getElementById('audit-keyword').value.trim(),
+  });
+  const tbody = document.getElementById('audit-tbody');
+  const countEl = document.getElementById('audit-count');
+  const pager = document.getElementById('audit-pager');
+  tbody.innerHTML = '<tr><td colspan="6" class="no-data">加载中…</td></tr>';
+  const res = await api('GET', `/api/audit/logs?${params}`);
+  if (res.code !== 200) {
+    countEl.textContent = '';
+    pager.style.display = 'none';
+    tbody.innerHTML = `<tr><td colspan="6" class="no-data">${escHtml(res.msg || '加载失败')}</td></tr>`;
+    return;
+  }
+  const data = res.data || [];
+  _auditTotal = res.total || 0;
+  countEl.textContent = `共 ${_auditTotal} 条`;
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="no-data">暂无日志记录</td></tr>';
+  } else {
+    tbody.innerHTML = data.map(r => {
+      const who = r.username
+        ? `${escHtml(r.username)}${r.role ? `<span class="audit-role">${r.role === 'admin' ? '管理员' : '普通用户'}</span>` : ''}`
+        : '<span style="color:#bbb;">—</span>';
+      const mod = (r.module || 'other').replace(/[^a-z_]/g, '');
+      return `<tr>
+        <td class="audit-time">${escHtml(r.ts)}</td>
+        <td class="audit-user">${who}</td>
+        <td><span class="audit-badge audit-badge-${mod}">${escHtml(r.action_label || r.action)}</span></td>
+        <td class="audit-target">${escHtml(r.target) || '<span style="color:#bbb;">—</span>'}</td>
+        <td class="audit-detail">${escHtml(r.detail || '—')}</td>
+        <td class="audit-ip">${escHtml(r.ip || '—')}</td>
+      </tr>`;
+    }).join('');
+  }
+  const totalPages = Math.max(1, Math.ceil(_auditTotal / _AUDIT_PAGE_SIZE));
+  if (_auditTotal > _AUDIT_PAGE_SIZE) {
+    pager.style.display = 'flex';
+    document.getElementById('audit-page-info').textContent = `第 ${_auditPage} / ${totalPages} 页`;
+    document.getElementById('audit-prev').disabled = _auditPage <= 1;
+    document.getElementById('audit-next').disabled = _auditPage >= totalPages;
+  } else {
+    pager.style.display = 'none';
+  }
+}
+
+function auditPage(delta) {
+  const totalPages = Math.max(1, Math.ceil(_auditTotal / _AUDIT_PAGE_SIZE));
+  const target = Math.min(Math.max(1, _auditPage + delta), totalPages);
+  if (target !== _auditPage) loadAuditLogs(target);
+}
+
+function resetAuditQuery() {
+  ['audit-module', 'audit-username', 'audit-start', 'audit-end', 'audit-keyword'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  loadAuditLogs(1);
 }
 
 // ===================== XSS防护 =====================

@@ -304,6 +304,43 @@ def init_db():
             conn.close()
 
 
+# 审计动作 -> (模块 key, 中文动作名)
+AUDIT_ACTIONS = {
+    'login':          ('auth',      '登录'),
+    'logout':         ('auth',      '退出登录'),
+    'login_failed':   ('auth',      '登录失败'),
+    'inbound_create': ('inbound',   '物料入库'),
+    'outbound_create': ('outbound', '物料出库'),
+    'inventory_update': ('inventory', '修改库存'),
+    'factory_add':    ('factory',   '新增仓库'),
+    'factory_update': ('factory',   '修改仓库'),
+    'factory_delete': ('factory',   '删除仓库'),
+    'user_add':       ('user',      '新增账号'),
+    'user_update':    ('user',      '修改账号'),
+    'user_delete':    ('user',      '删除账号'),
+    'user_import':    ('user',      '导入账号'),
+    'records_delete': ('data',      '删除历史记录'),
+    'backup_create':  ('backup',    '创建备份'),
+    'backup_delete':  ('backup',    '删除备份'),
+}
+AUDIT_MODULES = {
+    'auth': '登录', 'inbound': '入库', 'outbound': '出库', 'inventory': '库存',
+    'factory': '仓库', 'user': '账号', 'data': '数据', 'backup': '备份',
+}
+
+
+def _fmt_num(v):
+    """数字转简洁文本（25.50 -> 25.5，10.0 -> 10）。"""
+    try:
+        return f'{float(v):g}'
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _role_cn(role):
+    return {'admin': '管理员', 'user': '普通用户'}.get(role, role or '')
+
+
 def audit(action, target='', detail=''):
     """写审计日志；失败不影响主流程。"""
     try:
@@ -415,7 +452,7 @@ def login():
         user = conn.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
         if not user or not verify_pwd(user['password'], password):
             _throttle_fail(key)
-            audit('login_failed', username)
+            audit('login_failed', username, '用户名或密码错误')
             return jsonify({'code': 401, 'msg': '用户名或密码错误'}), 401
         # 旧 MD5 密码透明升级为新哈希
         if _is_legacy_hash(user['password']):
@@ -424,7 +461,7 @@ def login():
         _throttle_reset(key)
         session['user'] = username
         session['role'] = user['role']
-        audit('login', username)
+        audit('login', username, f'角色={_role_cn(user["role"])}')
         return jsonify({'code': 200, 'msg': '登录成功', 'role': user['role'], 'username': username})
     except sqlite3.Error:
         app.logger.exception('login failed')
@@ -433,7 +470,7 @@ def login():
 
 @app.route('/api/logout', methods=['POST'])
 def logout():
-    audit('logout', session.get('user', ''))
+    audit('logout', session.get('user', ''), '退出登录')
     session.clear()
     return jsonify({'code': 200, 'msg': '已退出'})
 
@@ -468,7 +505,7 @@ def add_factory():
         conn.execute('INSERT INTO factories (name, sort_order, created_at) VALUES (?,?,?)',
                      (name, sort_order, now_bj_str()))
         conn.commit()
-        audit('factory_add', name)
+        audit('factory_add', name, f'仓库名称={name}；排序号={sort_order}')
         return jsonify({'code': 200, 'msg': '添加成功'})
     except sqlite3.IntegrityError:
         conn.rollback()
@@ -485,12 +522,17 @@ def update_factory(fid):
         return jsonify({'code': 400, 'msg': '仓库名称不能为空'})
     conn = get_db()
     try:
-        row = conn.execute('SELECT id, name FROM factories WHERE id=?', (fid,)).fetchone()
+        row = conn.execute('SELECT id, name, sort_order FROM factories WHERE id=?', (fid,)).fetchone()
         if not row:
             return jsonify({'code': 404, 'msg': '仓库不存在'}), 404
         conn.execute('UPDATE factories SET name=?, sort_order=? WHERE id=?', (name, sort_order, fid))
         conn.commit()
-        audit('factory_update', name, f'{row["name"]} -> {name}')
+        changes = []
+        if row['name'] != name:
+            changes.append(f'仓库名称: {row["name"]} → {name}')
+        if str(row['sort_order']) != str(sort_order):
+            changes.append(f'排序号: {row["sort_order"]} → {sort_order}')
+        audit('factory_update', name, '；'.join(changes) if changes else '未发生变化')
         return jsonify({'code': 200, 'msg': '修改成功'})
     except sqlite3.IntegrityError:
         conn.rollback()
@@ -501,12 +543,12 @@ def update_factory(fid):
 @require_admin
 def delete_factory(fid):
     conn = get_db()
-    row = conn.execute('SELECT id, name FROM factories WHERE id=?', (fid,)).fetchone()
+    row = conn.execute('SELECT id, name, sort_order FROM factories WHERE id=?', (fid,)).fetchone()
     if not row:
         return jsonify({'code': 404, 'msg': '仓库不存在'}), 404
     conn.execute('DELETE FROM factories WHERE id=?', (fid,))
     conn.commit()
-    audit('factory_delete', row['name'])
+    audit('factory_delete', row['name'], f'仓库名称={row["name"]}；排序号={row["sort_order"]}')
     return jsonify({'code': 200, 'msg': '删除成功'})
 
 
@@ -536,7 +578,7 @@ def add_user():
         conn.execute('INSERT INTO users (username, password, role, created_at) VALUES (?,?,?,?)',
                      (username, hash_pwd(password), role, now_bj_str()))
         conn.commit()
-        audit('user_add', username, f'role={role}')
+        audit('user_add', username, f'角色={_role_cn(role)}')
         return jsonify({'code': 200, 'msg': '添加成功'})
     except sqlite3.IntegrityError:
         conn.rollback()
@@ -562,7 +604,12 @@ def update_user(uid):
     else:
         conn.execute('UPDATE users SET role=? WHERE id=?', (role, uid))
     conn.commit()
-    audit('user_update', user['username'], ('重置密码; ' if password else '') + f'role={role}')
+    changes = []
+    if user['role'] != role:
+        changes.append(f'角色: {_role_cn(user["role"])} → {_role_cn(role)}')
+    if password:
+        changes.append('重置密码')
+    audit('user_update', user['username'], '；'.join(changes) if changes else '未发生变化')
     return jsonify({'code': 200, 'msg': '修改成功'})
 
 
@@ -577,7 +624,7 @@ def delete_user(uid):
         return jsonify({'code': 404, 'msg': '用户不存在'}), 404
     conn.execute('DELETE FROM users WHERE id=?', (uid,))
     conn.commit()
-    audit('user_delete', user['username'])
+    audit('user_delete', user['username'], f'角色={_role_cn(user["role"])}；创建时间={user["created_at"]}')
     return jsonify({'code': 200, 'msg': '删除成功'})
 
 
@@ -598,6 +645,7 @@ def import_users():
         return jsonify({'code': 400, 'msg': '文件内容为空'})
     conn = get_db()
     added = skipped = 0
+    added_names, skipped_names = [], []
     errors = []
     try:
         for i, row in enumerate(rows[1:], start=2):
@@ -612,10 +660,16 @@ def import_users():
                 conn.execute('INSERT INTO users (username, password, role, created_at) VALUES (?,?,?,?)',
                              (username, hash_pwd(password), role, now_bj_str()))
                 added += 1
+                added_names.append(username)
             except sqlite3.IntegrityError:
                 skipped += 1
+                skipped_names.append(username)
         conn.commit()
-        audit('user_import', '', f'新增{added} 跳过{skipped}')
+        detail = f'新增{added}个' + (f'（{"、".join(added_names)}）' if added_names else '') \
+                 + f'；跳过{skipped}个（已存在' + (f'：{"、".join(skipped_names)}' if skipped_names else '') + '）'
+        if errors:
+            detail += f'；错误{len(errors)}处：' + '；'.join(errors)
+        audit('user_import', file.filename or '', detail)
     except sqlite3.Error:
         conn.rollback()
         app.logger.exception('import users failed')
@@ -631,13 +685,57 @@ def import_users():
 @app.route('/api/audit/logs', methods=['GET'])
 @require_admin
 def audit_logs():
+    """审计日志查询（管理员）：支持模块、操作人、日期范围、关键字过滤与分页。"""
+    module = request.args.get('module', '').strip()
+    username = request.args.get('username', '').strip()
+    keyword = request.args.get('keyword', '').strip()
+    date_start = request.args.get('date_start', '').strip()
+    date_end = request.args.get('date_end', '').strip()
     try:
-        limit = min(max(int(request.args.get('limit', 100)), 1), 500)
-    except ValueError:
-        limit = 100
+        page = max(int(request.args.get('page', 1)), 1)
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(request.args.get('page_size', request.args.get('limit', 50)))
+    except (TypeError, ValueError):
+        page_size = 50
+    page_size = min(max(page_size, 1), 200)
+
+    where, params = [], []
+    if module:
+        acts = [a for a, (m, _) in AUDIT_ACTIONS.items() if m == module]
+        if acts:
+            where.append('action IN (%s)' % ','.join('?' * len(acts)))
+            params.extend(acts)
+        else:
+            where.append('1=0')
+    if username:
+        where.append('username LIKE ?'); params.append(f'%{username}%')
+    if keyword:
+        like = f'%{keyword}%'
+        where.append('(target LIKE ? OR detail LIKE ? OR action LIKE ? OR ip LIKE ?)')
+        params.extend([like, like, like, like])
+    if date_start:
+        where.append('ts >= ?'); params.append(date_start + ' 00:00:00')
+    if date_end:
+        where.append('ts <= ?'); params.append(date_end + ' 23:59:59')
+    where_sql = (' WHERE ' + ' AND '.join(where)) if where else ''
+
     conn = get_db()
-    rows = conn.execute('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
-    return jsonify({'code': 200, 'data': [dict(r) for r in rows]})
+    total = conn.execute('SELECT COUNT(*) FROM audit_logs' + where_sql, params).fetchone()[0]
+    rows = conn.execute(
+        'SELECT * FROM audit_logs' + where_sql + ' ORDER BY id DESC LIMIT ? OFFSET ?',
+        params + [page_size, (page - 1) * page_size]).fetchall()
+    data = []
+    for r in rows:
+        d = dict(r)
+        mod, label = AUDIT_ACTIONS.get(d['action'], ('', d['action']))
+        d['module'] = mod
+        d['module_label'] = AUDIT_MODULES.get(mod, '其他')
+        d['action_label'] = label
+        data.append(d)
+    return jsonify({'code': 200, 'data': data, 'total': total,
+                    'page': page, 'page_size': page_size})
 
 
 # ==================== 概览 ====================
@@ -739,7 +837,11 @@ def create_inbound():
                 'VALUES (?,?,?,?,?,?,?)',
                 (order_no, idx, b, e, p, list_no, w))
         conn.commit()
-        audit('inbound_create', order_no, f'{len(cleaned)}包 {factory}/{equipment}')
+        items_text = '；'.join(
+            f'{idx}) 物料批号={b} 设备={e} 包号={p} 质量={_fmt_num(w)}kg 清单包号={ln}'
+            for idx, (b, e, p, w, ln) in enumerate(cleaned, 1))
+        audit('inbound_create', order_no,
+              f'仓库={factory}；设备={equipment}；包装形式={package_type}；共{len(cleaned)}包：{items_text}')
         return jsonify({'code': 200, 'msg': '入库成功', 'order_no': order_no})
     except sqlite3.Error:
         conn.rollback()
@@ -831,7 +933,10 @@ def update_inventory(item_id):
     conn = get_db()
     try:
         conn.execute('BEGIN IMMEDIATE')
-        row = conn.execute('SELECT id, order_no, list_no FROM inbound_items WHERE id=?', (item_id,)).fetchone()
+        row = conn.execute(
+            'SELECT ii.id, ii.order_no, ii.list_no, ii.batch_no, ii.equipment, ii.package_no, ii.weight, io.factory '
+            'FROM inbound_items ii JOIN inbound_orders io ON ii.order_no = io.order_no WHERE ii.id=?',
+            (item_id,)).fetchone()
         if not row:
             conn.rollback()
             return jsonify({'code': 404, 'msg': '记录不存在'}), 404
@@ -846,7 +951,20 @@ def update_inventory(item_id):
                      (batch_no, equipment, package_no, new_list_no, weight, item_id))
         conn.execute('UPDATE inbound_orders SET factory=? WHERE order_no=?', (factory, order_no))
         conn.commit()
-        audit('inventory_update', new_list_no, f'{old_list_no} -> {new_list_no}; 仓库={factory}')
+        changes = []
+        if row['batch_no'] != batch_no:
+            changes.append(f'物料批号: {row["batch_no"]} → {batch_no}')
+        if row['equipment'] != equipment:
+            changes.append(f'设备: {row["equipment"]} → {equipment}')
+        if row['package_no'] != package_no:
+            changes.append(f'包号: {row["package_no"]} → {package_no}')
+        if _fmt_num(row['weight']) != _fmt_num(weight):
+            changes.append(f'质量: {_fmt_num(row["weight"])}kg → {_fmt_num(weight)}kg')
+        if row['factory'] != factory:
+            changes.append(f'仓库: {row["factory"]} → {factory}')
+        if old_list_no != new_list_no:
+            changes.append(f'清单包号: {old_list_no} → {new_list_no}')
+        audit('inventory_update', new_list_no, '；'.join(changes) if changes else '未发生变化')
         return jsonify({'code': 200, 'msg': '修改成功', 'list_no': new_list_no})
     except sqlite3.Error:
         conn.rollback()
@@ -949,7 +1067,15 @@ def create_outbound():
             conn.rollback()
             return jsonify({'code': 400, 'msg': '所有条目均无库存，无法出库', 'no_stock': no_stock})
         conn.commit()
-        audit('outbound_create', order_no, f'{len(in_stock)}包 跳过{len(no_stock)} {factory}/{trip}')
+        def _fmt_out(items):
+            return '；'.join(
+                f'{idx}) 物料批号={it["batch_no"]} 设备={it["equipment"]} 包号={it["package_no"]} '
+                f'质量={_fmt_num(it["weight"])}kg 清单包号={it["list_no"]}'
+                for idx, it in enumerate(items, 1))
+        detail = f'仓库={factory}；车次={trip}；出库{len(in_stock)}包：{_fmt_out(in_stock)}'
+        if no_stock:
+            detail += f'；无库存跳过{len(no_stock)}包：{_fmt_out(no_stock)}'
+        audit('outbound_create', order_no, detail)
         return jsonify({'code': 200, 'msg': f'出库成功，共 {len(in_stock)} 条'
                         + (f'；{len(no_stock)} 条无库存已跳过' if no_stock else ''),
                         'order_no': order_no, 'in_stock_count': len(in_stock),
@@ -1012,6 +1138,14 @@ def delete_records():
         conn.execute('BEGIN IMMEDIATE')
         ib = conn.execute('SELECT COUNT(*) FROM inbound_orders WHERE created_at < ?', (before_date,)).fetchone()[0]
         ob = conn.execute('SELECT COUNT(*) FROM outbound_orders WHERE created_at < ?', (before_date,)).fetchone()[0]
+        ib_items = conn.execute('SELECT COUNT(*) FROM inbound_items WHERE order_no IN '
+                                '(SELECT order_no FROM inbound_orders WHERE created_at < ?)', (before_date,)).fetchone()[0]
+        ob_items = conn.execute('SELECT COUNT(*) FROM outbound_items WHERE order_no IN '
+                                '(SELECT order_no FROM outbound_orders WHERE created_at < ?)', (before_date,)).fetchone()[0]
+        ib_nos = [r[0] for r in conn.execute(
+            'SELECT order_no FROM inbound_orders WHERE created_at < ? ORDER BY created_at, id', (before_date,))]
+        ob_nos = [r[0] for r in conn.execute(
+            'SELECT order_no FROM outbound_orders WHERE created_at < ? ORDER BY created_at, id', (before_date,))]
         # 先删子表（外键 ON DELETE CASCADE 下亦可省略，但显式更稳妥）
         conn.execute('DELETE FROM inbound_items WHERE order_no IN '
                      '(SELECT order_no FROM inbound_orders WHERE created_at < ?)', (before_date,))
@@ -1020,7 +1154,15 @@ def delete_records():
                      '(SELECT order_no FROM outbound_orders WHERE created_at < ?)', (before_date,))
         conn.execute('DELETE FROM outbound_orders WHERE created_at < ?', (before_date,))
         conn.commit()
-        audit('records_delete', before_date, f'入库{ib} 出库{ob}')
+
+        def _no_list(nos):
+            if not nos:
+                return ''
+            return '：' + '、'.join(nos[:30]) + (f' 等共{len(nos)}单' if len(nos) > 30 else '')
+
+        audit('records_delete', before_date,
+              f'删除 {before_date} 之前的记录：入库单 {ib} 条 / {ib_items} 包{_no_list(ib_nos)}；'
+              f'出库单 {ob} 条 / {ob_items} 包{_no_list(ob_nos)}')
         return jsonify({'code': 200, 'msg': f'删除成功：入库单 {ib} 条，出库单 {ob} 条',
                         'inbound': ib, 'outbound': ob})
     except sqlite3.Error:
@@ -1050,7 +1192,7 @@ def create_backup():
         src.backup(dst)          # 在线一致性备份
         dst.close(); dst = None
         size = os.path.getsize(dest)
-        audit('backup_create', filename, f'{size} bytes')
+        audit('backup_create', filename, f'文件大小={size} 字节')
         return jsonify({'code': 200, 'msg': f'备份成功：{filename}',
                         'filename': filename, 'size': size, 'created_at': ts[:8]})
     except sqlite3.Error:
@@ -1109,7 +1251,8 @@ def delete_backups():
                 deleted += 1
         except OSError as e:
             errors.append(str(e))
-    audit('backup_delete', before_date, f'删除{deleted} 失败{len(errors)}')
+    audit('backup_delete', before_date,
+          f'删除 {before_date} 之前的备份 {deleted} 个' + (f'，失败{len(errors)}个：' + '；'.join(errors[:5]) if errors else ''))
     if errors:
         return jsonify({'code': 500, 'msg': '部分删除失败，请稍后重试', 'deleted': deleted})
     return jsonify({'code': 200, 'msg': f'已删除 {deleted} 个备份文件', 'deleted': deleted})

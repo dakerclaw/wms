@@ -106,6 +106,11 @@
           <h3>数据库备份</h3>
           <p>手动备份数据库 / 删除旧备份文件</p>
         </div>
+        <div class="menu-card" style="border:2px dashed #722ed1;" onclick="showPage('page-audit')">
+          <div class="icon">📜</div>
+          <h3>审计日志</h3>
+          <p>查看谁在什么时间录入、修改、删除了什么（管理员）</p>
+        </div>
       </div>
     </div>
   </div>
@@ -618,6 +623,81 @@
     <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:12px;margin-top:20px;">
       <button class="btn btn-default" onclick="closeInvEdit()">取消</button>
       <button class="btn btn-primary" onclick="saveInvEdit()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 审计日志 ==================== -->
+<div class="page" id="page-audit">
+  <div class="content-wrap">
+    <div class="page-header">
+      <button class="back-btn" onclick="showPage('page-menu')">←</button>
+      <h2>审计日志</h2>
+      <button class="btn btn-default btn-sm" style="margin-left:auto;" onclick="loadAuditLogs()">🔄 刷新</button>
+    </div>
+    <div class="card">
+      <div class="card-title">查询条件</div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>操作模块</label>
+          <select class="form-control" id="audit-module">
+            <option value="">全部</option>
+            <option value="auth">登录</option>
+            <option value="inbound">入库</option>
+            <option value="outbound">出库</option>
+            <option value="inventory">库存</option>
+            <option value="factory">仓库</option>
+            <option value="user">账号</option>
+            <option value="data">数据</option>
+            <option value="backup">备份</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>操作人</label>
+          <input type="text" class="form-control no-uppercase" id="audit-username" placeholder="模糊搜索" onkeydown="if(event.key==='Enter')loadAuditLogs(1)">
+        </div>
+        <div class="form-group">
+          <label>开始日期</label>
+          <input type="date" class="form-control" id="audit-start">
+        </div>
+        <div class="form-group">
+          <label>结束日期</label>
+          <input type="date" class="form-control" id="audit-end">
+        </div>
+        <div class="form-group">
+          <label>关键字</label>
+          <input type="text" class="form-control no-uppercase" id="audit-keyword" placeholder="对象 / 详情 / IP" onkeydown="if(event.key==='Enter')loadAuditLogs(1)">
+        </div>
+      </div>
+      <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
+        <button class="btn btn-default" onclick="resetAuditQuery()">清空</button>
+        <button class="btn btn-primary" onclick="loadAuditLogs(1)">🔍 查询</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">日志列表 <span id="audit-count" style="font-size:13px;font-weight:normal;color:#888;"></span></div>
+      <div class="result-table-wrap">
+        <table class="result-table audit-table">
+          <thead>
+            <tr>
+              <th style="white-space:nowrap;">时间</th>
+              <th>操作人</th>
+              <th>操作</th>
+              <th>对象</th>
+              <th>详情</th>
+              <th>IP</th>
+            </tr>
+          </thead>
+          <tbody id="audit-tbody">
+            <tr><td colspan="6" class="no-data">加载中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="audit-pager" id="audit-pager" style="display:none;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px;flex-wrap:wrap;">
+        <span id="audit-page-info" style="font-size:13px;color:#666;"></span>
+        <button class="btn btn-default btn-sm" id="audit-prev" onclick="auditPage(-1)">上一页</button>
+        <button class="btn btn-default btn-sm" id="audit-next" onclick="auditPage(1)">下一页</button>
+      </div>
     </div>
   </div>
 </div>
