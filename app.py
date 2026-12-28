@@ -6,10 +6,12 @@ from flask import Flask, request, jsonify, session, send_from_directory, g, rend
 from flask_cors import CORS
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from functools import wraps
 from urllib.parse import urlparse
 import sqlite3
 import os
+import re
 import hashlib
 import datetime
 import secrets
@@ -19,7 +21,6 @@ import glob
 import math
 import time
 import logging
-import threading
 import contextlib
 
 # ===================== 常量与基础工具 =====================
@@ -28,6 +29,15 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKUP_DIR = os.environ.get('WMS_BACKUP_DIR') or os.path.join(BASE_DIR, 'backup')
 DB_PATH = os.environ.get('WMS_DB_PATH') or os.path.join(BASE_DIR, 'wms.db')
 BJ_TZ = datetime.timezone(datetime.timedelta(hours=8))
+BACKUP_KEEP_DAYS = 7                       # 备份文件最长保留 7 天，到期自动清理
+QUERY_MAX_ROWS = 5000                      # 列表查询单次最多返回行数（前端会提示截断）
+MAX_ITEMS_PER_ORDER = 500                  # 单次入库/出库/校验条目上限
+MAX_IMPORT_USERS_BYTES = 1024 * 1024       # 导入账号 CSV 大小上限 1MB
+MAX_IMPORT_USERS_ROWS = 200                # 导入账号 CSV 行数上限（逐行 scrypt 哈希，避免长时间占用 worker）
+PWD_MIN_LEN = 6                            # 密码最短长度
+MAX_AUDIT_DETAIL = 4000                    # 审计详情最大长度（超出截断，避免日志膨胀）
+QUERY_HARD_MAX = 20000                     # 查询 limit 参数允许的最大值
+TRUST_PROXY = os.environ.get('WMS_TRUST_PROXY') == '1'
 
 
 def now_bj():
@@ -56,7 +66,16 @@ def _get_secret_key():
         except FileExistsError:
             pass  # 另一个 worker 已创建，下面直接读取
     with open(path, 'r', encoding='utf-8') as f:
-        return f.read().strip()
+        key = f.read().strip()
+    if not key:
+        key = secrets.token_hex(32)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(key)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return key
 
 
 @contextlib.contextmanager
@@ -113,6 +132,10 @@ def verify_pwd(stored, pwd):
         return False
 
 
+# 登录失败时对不存在用户也执行一次等价哈希校验，避免通过响应时间枚举用户名
+_DUMMY_HASH = generate_password_hash('wms-dummy-password-for-timing')
+
+
 # ===================== App 配置 =====================
 
 app = Flask(__name__)
@@ -120,8 +143,14 @@ app.secret_key = _get_secret_key()
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SECURE'] = os.environ.get('WMS_HTTPS') == '1'
-# 静态文件走协商缓存(no-cache + ETAg/Last-Modified)，既即时更新又允许 304 省流量
+# 限制请求体大小，防止超大 JSON / 上传拖垮 worker（正常导入远小于此值）
+app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get('WMS_MAX_BODY_BYTES', str(5 * 1024 * 1024)))
+# 静态文件走协商缓存(no-cache + ETag/Last-Modified)，既即时更新又允许 304 省流量
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
+
+# 仅在明确配置 WMS_TRUST_PROXY=1 时信任反向代理的 X-Forwarded-* 头（用于 HTTPS 反代场景）
+if TRUST_PROXY:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=0)
 
 # CORS 仅在显式配置时开启；同源部署无需通配放行（通配 + cookie 反而更易被利用）
 _cors_origins = os.environ.get('WMS_CORS_ORIGINS')
@@ -138,35 +167,58 @@ def add_cache_headers(response):
     if request.path.startswith('/static/'):
         # no-cache 表示每次向服务器校验，内容未变时返回 304，不重复下载
         response.headers['Cache-Control'] = 'no-cache'
+    elif request.path.startswith('/api/'):
+        response.headers['Cache-Control'] = 'no-store'
+    # 基础安全响应头（防点击劫持/MIME 嗅探/外链脚本，CSP 允许页面既有内联脚本与样式）
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'DENY')
+    response.headers.setdefault('Referrer-Policy', 'same-origin')
+    response.headers.setdefault(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
     return response
 
 
 @app.before_request
 def csrf_protect():
-    """来源校验（仅跨域部署时启用）。
+    """CSRF 防护：所有状态变更请求（POST/PUT/DELETE/PATCH）必须为同源请求。
 
-    仅在显式配置了 WMS_CORS_ORIGINS（可信前端域名）时才校验 Origin/Referer 是否在白名单；
-    未配置时（同源 / IP:端口直连 / nginx 反代等）一律放行，避免误伤正常访问。
-
-    说明：Host 比对式 CSRF 防护在反代或 IP 访问场景下会误伤，且本身不能真正防御 CSRF
-    （应配合 SameSite=Lax Cookie，本项目已设置）；因此改为白名单式，默认宽松。
+    - 有 Origin/Referer 时，其中主机必须等于当前 Host（或 WMS_CORS_ORIGINS 白名单），
+      并拒绝 Origin: null（沙箱 iframe 等）；
+    - 两者都没有时（如 curl/脚本），必须携带自定义头 X-Requested-With: XMLHttpRequest
+      （浏览器跨站表单无法携带自定义头，跨站 fetch 会先触发 CORS 预检）；
+    - 前端 api() 统一附加该头；直接调用 API 的脚本需自行加上。
     """
-    if not _cors_origins:
+    if request.method in ('GET', 'HEAD', 'OPTIONS'):
         return
-    if request.method not in ('POST', 'PUT', 'DELETE', 'PATCH'):
+    if not request.path.startswith('/api/'):
         return
-    origin = request.headers.get('Origin') or request.headers.get('Referer') or ''
-    if not origin:
-        return
-    netloc = urlparse(origin).netloc
-    allowed = {urlparse(o).netloc for o in _cors_origins.split(',') if o.strip()}
-    if netloc and netloc not in allowed:
+    allowed = {(request.host or '').lower()}
+    if _cors_origins:
+        for o in _cors_origins.split(','):
+            o = o.strip()
+            if o:
+                allowed.add(urlparse(o).netloc.lower())
+    origin = request.headers.get('Origin')
+    referer = request.headers.get('Referer')
+    source = origin or referer
+    if source:
+        if source.strip().lower() == 'null':
+            return jsonify({'code': 403, 'msg': '非法请求来源'}), 403
+        netloc = urlparse(source).netloc.lower()
+        if not netloc or netloc not in allowed:
+            return jsonify({'code': 403, 'msg': '非法请求来源'}), 403
+    elif request.headers.get('X-Requested-With') != 'XMLHttpRequest':
         return jsonify({'code': 403, 'msg': '非法请求来源'}), 403
 
 
 @app.errorhandler(Exception)
 def handle_exception(e):
     if isinstance(e, HTTPException):
+        if e.code == 413:
+            return jsonify({'code': 413, 'msg': '请求内容过大，请缩小后重试'}), 413
         return e
     app.logger.exception('Unhandled error on %s', request.path)
     return jsonify({'code': 500, 'msg': '服务器内部错误，请稍后重试'}), 500
@@ -200,6 +252,24 @@ def _conn_raw():
     return conn
 
 
+def _prune_old_backups():
+    """自动清理超过 BACKUP_KEEP_DAYS(7) 天的备份文件，避免备份无限增长。"""
+    if not os.path.isdir(BACKUP_DIR):
+        return 0
+    cutoff = time.time() - BACKUP_KEEP_DAYS * 86400
+    deleted = 0
+    for f in glob.glob(os.path.join(BACKUP_DIR, 'wms_*.db')):
+        try:
+            if os.path.isfile(f) and os.path.getmtime(f) < cutoff:
+                os.remove(f)
+                deleted += 1
+        except OSError:
+            app.logger.warning('清理旧备份失败：%s', f)
+    if deleted:
+        app.logger.info('已自动清理 %d 个超过 %d 天的旧备份', deleted, BACKUP_KEEP_DAYS)
+    return deleted
+
+
 def init_db():
     """幂等建表/迁移。模块加载时调用，生产 gunicorn 也会执行。"""
     with _process_lock():
@@ -212,7 +282,9 @@ def init_db():
                 username TEXT UNIQUE NOT NULL,
                 password TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'user',
-                created_at TEXT DEFAULT (datetime('now','+8 hours'))
+                created_at TEXT DEFAULT (datetime('now','+8 hours')),
+                session_ver INTEGER NOT NULL DEFAULT 0,
+                must_change_pwd INTEGER NOT NULL DEFAULT 0
             )''')
             c.execute('''CREATE TABLE IF NOT EXISTS factories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -269,6 +341,11 @@ def init_db():
                 detail TEXT,
                 ip TEXT
             )''')
+            c.execute('''CREATE TABLE IF NOT EXISTS login_throttle (
+                key TEXT PRIMARY KEY,
+                first_ts REAL NOT NULL,
+                fails INTEGER NOT NULL
+            )''')
 
             # --- 兼容旧库迁移 ---
             for table in ['inbound_orders', 'inbound_items', 'outbound_items']:
@@ -279,30 +356,58 @@ def init_db():
             if 'package_type' not in cols:
                 conn.execute("ALTER TABLE inbound_orders ADD COLUMN package_type TEXT NOT NULL DEFAULT '标包'")
 
-            # --- 索引（JOIN/过滤列 + 出库去重唯一约束） ---
+            # users 新列：会话版本（改密/改角色/删除后旧会话失效）与首次改密标记
+            ucols = [r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()]
+            if 'session_ver' not in ucols:
+                conn.execute('ALTER TABLE users ADD COLUMN session_ver INTEGER NOT NULL DEFAULT 0')
+            if 'must_change_pwd' not in ucols:
+                conn.execute('ALTER TABLE users ADD COLUMN must_change_pwd INTEGER NOT NULL DEFAULT 0')
+                # 旧库升级：仅当 admin 仍使用默认口令 admin001 时强制首次改密
+                admin_row = conn.execute(
+                    "SELECT id, password FROM users WHERE username='admin'").fetchone()
+                if admin_row and verify_pwd(admin_row['password'], 'admin001'):
+                    conn.execute('UPDATE users SET must_change_pwd=1 WHERE id=?', (admin_row['id'],))
+
+            # --- 索引（JOIN/过滤列 + 唯一约束） ---
             c.execute('CREATE INDEX IF NOT EXISTS idx_ib_items_order ON inbound_items(order_no)')
-            c.execute('CREATE INDEX IF NOT EXISTS idx_ib_items_list ON inbound_items(list_no)')
             c.execute('CREATE INDEX IF NOT EXISTS idx_ib_orders_created ON inbound_orders(created_at)')
             c.execute('CREATE INDEX IF NOT EXISTS idx_ob_items_order ON outbound_items(order_no)')
             c.execute('CREATE INDEX IF NOT EXISTS idx_ob_orders_created ON outbound_orders(created_at)')
-            c.execute('CREATE INDEX IF NOT EXISTS idx_outbound_items_list ON outbound_items(list_no)')
             c.execute('CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts)')
+            c.execute('CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action)')
+            c.execute('CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(username)')
+            # 入库清单包号唯一（并发导入/重复入库兜底；历史有重复时降级为普通索引+应用层校验）
             try:
-                # 防重复出库：同一 list_no 只能出库一次
+                c.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_ib_items_list ON inbound_items(list_no)')
+                c.execute('DROP INDEX IF EXISTS idx_ib_items_list')
+            except sqlite3.IntegrityError:
+                app.logger.warning('历史数据存在重复入库 list_no，跳过 uq_ib_items_list；由应用层校验兜底')
+                c.execute('CREATE INDEX IF NOT EXISTS idx_ib_items_list ON inbound_items(list_no)')
+            # 防重复出库：同一 list_no 只能出库一次
+            try:
                 c.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_ob_items_list ON outbound_items(list_no)')
+                c.execute('DROP INDEX IF EXISTS idx_outbound_items_list')
             except sqlite3.IntegrityError:
                 app.logger.warning('历史数据存在重复 list_no，跳过 uq_ob_items_list；并发防护由事务兜底')
+                c.execute('CREATE INDEX IF NOT EXISTS idx_outbound_items_list ON outbound_items(list_no)')
 
             # --- 默认数据（幂等） ---
             if conn.execute('SELECT COUNT(*) FROM factories').fetchone()[0] == 0:
                 conn.executemany('INSERT OR IGNORE INTO factories (name, sort_order, created_at) VALUES (?,?,?)',
                                  [('仓库1', 1, now_bj_str()), ('仓库2', 2, now_bj_str())])
+            # 默认管理员首次登录必须修改密码
             conn.execute(
-                "INSERT OR IGNORE INTO users (username, password, role, created_at) VALUES (?,?,?,?)",
+                "INSERT OR IGNORE INTO users (username, password, role, created_at, must_change_pwd) "
+                "VALUES (?,?,?,?,1)",
                 ('admin', hash_pwd('admin001'), 'admin', now_bj_str()))
             conn.commit()
         finally:
             conn.close()
+        try:
+            os.chmod(DB_PATH, 0o600)
+        except OSError:
+            pass
+        _prune_old_backups()
 
 
 # 审计动作 -> (模块 key, 中文动作名)
@@ -310,6 +415,7 @@ AUDIT_ACTIONS = {
     'login':          ('auth',      '登录'),
     'logout':         ('auth',      '退出登录'),
     'login_failed':   ('auth',      '登录失败'),
+    'password_change': ('auth',     '修改密码'),
     'inbound_create': ('inbound',   '物料入库'),
     'outbound_create': ('outbound', '物料出库'),
     'inventory_update': ('inventory', '修改库存'),
@@ -324,6 +430,7 @@ AUDIT_ACTIONS = {
     'records_delete': ('data',      '删除历史记录'),
     'backup_create':  ('backup',    '创建备份'),
     'backup_delete':  ('backup',    '删除备份'),
+    'backup_cleanup': ('backup',    '自动清理旧备份'),
 }
 AUDIT_MODULES = {
     'auth': '登录', 'inbound': '入库', 'outbound': '出库', 'inventory': '库存',
@@ -343,16 +450,75 @@ def _role_cn(role):
     return {'admin': '管理员', 'user': '普通用户'}.get(role, role or '')
 
 
-def audit(action, target='', detail=''):
-    """写审计日志；失败不影响主流程。"""
+def _like(s):
+    """转义 LIKE 通配符（% _ \\），配合 ESCAPE '\\' 使用，避免关键字被当作通配符。"""
+    return '%' + s.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+
+
+def _parse_weight(raw):
+    """解析质量：必须是大于 0 的有限数字，否则返回 None。"""
+    if isinstance(raw, bool):
+        return None
     try:
-        ip = (request.headers.get('X-Forwarded-For') or request.remote_addr or '')
-        ip = ip.split(',')[0].strip()
+        w = float(str(raw).strip()) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+    if w is None or not math.isfinite(w) or w <= 0:
+        return None
+    return w
+
+
+def _parse_int(raw, default=0):
+    """解析整数（拒绝 bool / 小数 / 非数字 / 非有限浮点），非法返回 None。"""
+    if raw is None or raw == '':
+        return default
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            return None
+        return int(raw)
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _factory_exists(conn, name):
+    return conn.execute('SELECT 1 FROM factories WHERE name=?', (name,)).fetchone() is not None
+
+
+def _find_existing_list_nos(conn, list_nos):
+    """返回 (已在入库表存在的 list_no 集合, 已在出库表存在的 list_no 集合)。"""
+    inb, out = set(), set()
+    uniq = list(dict.fromkeys(list_nos))
+    for i in range(0, len(uniq), 400):
+        chunk = uniq[i:i + 400]
+        ph = ','.join('?' * len(chunk))
+        inb.update(r[0] for r in conn.execute(
+            f'SELECT list_no FROM inbound_items WHERE list_no IN ({ph})', chunk))
+        out.update(r[0] for r in conn.execute(
+            f'SELECT list_no FROM outbound_items WHERE list_no IN ({ph})', chunk))
+    return inb, out
+
+
+def audit(action, target='', detail='', username=None, role=None):
+    """写审计日志；失败不影响主流程。detail 过长会截断。"""
+    try:
+        # 仅信任 remote_addr（配置 WMS_TRUST_PROXY=1 时 ProxyFix 已从可信反代头还原真实 IP）
+        ip = request.remote_addr or ''
+        if username is None:
+            username = session.get('user', '')
+        if role is None:
+            role = session.get('role', '')
+        target = str(target)[:500]
+        detail = str(detail)
+        if len(detail) > MAX_AUDIT_DETAIL:
+            detail = detail[:MAX_AUDIT_DETAIL] + '…（截断）'
         conn = get_db()
         conn.execute(
             'INSERT INTO audit_logs (ts, username, role, action, target, detail, ip) VALUES (?,?,?,?,?,?,?)',
-            (now_bj_str(), session.get('user', ''), session.get('role', ''),
-             action, str(target), str(detail), ip))
+            (now_bj_str(), username, role, action, target, detail, ip))
         conn.commit()
     except Exception:
         app.logger.exception('写入审计日志失败')
@@ -365,13 +531,34 @@ def gen_order_no(prefix):
 
 # ===================== 鉴权装饰器 =====================
 
-def require_role(role=None):
+def _session_user(conn=None):
+    """校验 session 对应用户仍存在、角色与 session_ver 一致；失效自动清空 session。"""
+    if 'user' not in session:
+        return None
+    conn = conn or get_db()
+    row = conn.execute(
+        'SELECT id, username, password, role, session_ver, must_change_pwd '
+        'FROM users WHERE username=?', (session.get('user'),)).fetchone()
+    if not row or session.get('role') != row['role'] \
+            or session.get('sv', 0) != row['session_ver']:
+        session.clear()
+        return None
+    return row
+
+
+def require_role(role=None, allow_must_change=False):
     def deco(f):
         @wraps(f)
         def decorated(*args, **kwargs):
             if 'user' not in session:
                 return jsonify({'code': 401, 'msg': '未登录'}), 401
-            if role and session.get('role') != role:
+            user = _session_user()
+            if user is None:
+                return jsonify({'code': 401, 'msg': '登录状态已失效，请重新登录'}), 401
+            if user['must_change_pwd'] and not allow_must_change:
+                return jsonify({'code': 403, 'msg': '首次登录请先修改密码',
+                                'must_change_pwd': True}), 403
+            if role and user['role'] != role:
                 return jsonify({'code': 403, 'msg': '无权限'}), 403
             return f(*args, **kwargs)
         return decorated
@@ -386,35 +573,34 @@ def require_admin(f):
     return require_role('admin')(f)
 
 
-# 简易登录限速（进程内；多 worker 各自计数，仍显著抬高爆破成本）
-_LOGIN_FAILS = {}
-_LOGIN_LOCK = threading.Lock()
+# 登录限速（持久化在 SQLite，多 worker 共享；过期记录自动清理）
 _LOGIN_WINDOW = 300
 _LOGIN_MAX = 5
 
 
-def _throttle_ok(key):
+def _throttle_ok(conn, key):
     now = time.time()
-    with _LOGIN_LOCK:
-        rec = _LOGIN_FAILS.get(key)
-        if rec and now - rec[0] < _LOGIN_WINDOW and rec[1] >= _LOGIN_MAX:
-            return False
-        return True
+    row = conn.execute('SELECT first_ts, fails FROM login_throttle WHERE key=?', (key,)).fetchone()
+    if row and now - row['first_ts'] < _LOGIN_WINDOW and row['fails'] >= _LOGIN_MAX:
+        return False
+    return True
 
 
-def _throttle_fail(key):
+def _throttle_fail(conn, key):
     now = time.time()
-    with _LOGIN_LOCK:
-        rec = _LOGIN_FAILS.get(key)
-        if not rec or now - rec[0] >= _LOGIN_WINDOW:
-            _LOGIN_FAILS[key] = (now, 1)
-        else:
-            _LOGIN_FAILS[key] = (rec[0], rec[1] + 1)
+    conn.execute('DELETE FROM login_throttle WHERE first_ts < ?', (now - _LOGIN_WINDOW,))
+    row = conn.execute('SELECT first_ts, fails FROM login_throttle WHERE key=?', (key,)).fetchone()
+    if not row or now - row['first_ts'] >= _LOGIN_WINDOW:
+        conn.execute('INSERT OR REPLACE INTO login_throttle (key, first_ts, fails) VALUES (?,?,1)',
+                     (key, now))
+    else:
+        conn.execute('UPDATE login_throttle SET fails=fails+1 WHERE key=?', (key,))
+    conn.commit()
 
 
-def _throttle_reset(key):
-    with _LOGIN_LOCK:
-        _LOGIN_FAILS.pop(key, None)
+def _throttle_reset(conn, key):
+    conn.execute('DELETE FROM login_throttle WHERE key=?', (key,))
+    conn.commit()
 
 
 # ===================== 静态文件 =====================
@@ -442,29 +628,42 @@ def index():
 @app.route('/api/login', methods=['POST'])
 def login():
     data = request.get_json(silent=True) or {}
-    username = str(data.get('username', '')).strip()
-    password = str(data.get('password', '')).strip()
+    if not isinstance(data, dict):
+        data = {}
+    username = str(data.get('username', '') or '').strip()
+    password = str(data.get('password', '') or '').strip()
     if not username or not password:
         return jsonify({'code': 400, 'msg': '用户名和密码不能为空'})
     key = (request.remote_addr or '') + '|' + username
-    if not _throttle_ok(key):
-        return jsonify({'code': 429, 'msg': '尝试次数过多，请 5 分钟后再试'}), 429
     conn = get_db()
     try:
+        if not _throttle_ok(conn, key):
+            return jsonify({'code': 429, 'msg': '尝试次数过多，请 5 分钟后再试'}), 429
         user = conn.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
-        if not user or not verify_pwd(user['password'], password):
-            _throttle_fail(key)
-            audit('login_failed', username, '用户名或密码错误')
+        pwd_ok = verify_pwd(user['password'], password) if user else False
+        if not user:
+            # 对不存在的用户也执行一次等价哈希校验，避免靠响应时间枚举用户名
+            verify_pwd(_DUMMY_HASH, password)
+        if not user or not pwd_ok:
+            _throttle_fail(conn, key)
+            # 未认证成功，操作人留空；尝试的用户名记在 target 便于追查
+            audit('login_failed', username, '用户名或密码错误', username='', role='')
             return jsonify({'code': 401, 'msg': '用户名或密码错误'}), 401
         # 旧 MD5 密码透明升级为新哈希
         if _is_legacy_hash(user['password']):
             conn.execute('UPDATE users SET password=? WHERE id=?', (hash_pwd(password), user['id']))
             conn.commit()
-        _throttle_reset(key)
-        session['user'] = username
+        _throttle_reset(conn, key)
+        must_change = bool(user['must_change_pwd'])
+        session.clear()
+        session['user'] = user['username']
         session['role'] = user['role']
-        audit('login', username, f'角色={_role_cn(user["role"])}')
-        return jsonify({'code': 200, 'msg': '登录成功', 'role': user['role'], 'username': username})
+        session['sv'] = user['session_ver']
+        audit('login', username,
+              f'角色={_role_cn(user["role"])}' + ('；首次登录需修改密码' if must_change else ''),
+              username=username, role=user['role'])
+        return jsonify({'code': 200, 'msg': '登录成功', 'role': user['role'],
+                        'username': user['username'], 'must_change_pwd': must_change})
     except sqlite3.Error:
         app.logger.exception('login failed')
         return jsonify({'code': 500, 'msg': '登录失败，请稍后重试'}), 500
@@ -472,16 +671,52 @@ def login():
 
 @app.route('/api/logout', methods=['POST'])
 def logout():
-    audit('logout', session.get('user', ''), '退出登录')
+    if _session_user() is not None:
+        audit('logout', session.get('user', ''), '退出登录')
     session.clear()
     return jsonify({'code': 200, 'msg': '已退出'})
 
 
 @app.route('/api/me', methods=['GET'])
 def me():
-    if 'user' in session:
-        return jsonify({'code': 200, 'user': session['user'], 'role': session['role']})
-    return jsonify({'code': 401, 'msg': '未登录'}), 401
+    if 'user' not in session:
+        return jsonify({'code': 401, 'msg': '未登录'}), 401
+    u = _session_user()
+    if u is None:
+        return jsonify({'code': 401, 'msg': '登录状态已失效，请重新登录'}), 401
+    return jsonify({'code': 200, 'user': u['username'], 'role': u['role'],
+                    'must_change_pwd': bool(u['must_change_pwd'])})
+
+
+@app.route('/api/change-password', methods=['POST'])
+@require_role(allow_must_change=True)
+def change_password():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        data = {}
+    old_password = str(data.get('old_password', '') or '').strip()
+    new_password = str(data.get('new_password', '') or '').strip()
+    if not old_password or not new_password:
+        return jsonify({'code': 400, 'msg': '原密码和新密码不能为空'})
+    if len(new_password) < PWD_MIN_LEN:
+        return jsonify({'code': 400, 'msg': f'新密码长度至少 {PWD_MIN_LEN} 位'})
+    if new_password == old_password:
+        return jsonify({'code': 400, 'msg': '新密码不能与原密码相同'})
+    u = _session_user()
+    if u is None:
+        return jsonify({'code': 401, 'msg': '登录状态已失效，请重新登录'}), 401
+    if not verify_pwd(u['password'], old_password):
+        return jsonify({'code': 400, 'msg': '原密码错误'})
+    conn = get_db()
+    new_ver = u['session_ver'] + 1
+    was_first = bool(u['must_change_pwd'])
+    conn.execute('UPDATE users SET password=?, must_change_pwd=0, session_ver=? WHERE id=?',
+                 (hash_pwd(new_password), new_ver, u['id']))
+    conn.commit()
+    session['sv'] = new_ver
+    audit('password_change', u['username'],
+          '首次登录修改初始密码' if was_first else '修改登录密码')
+    return jsonify({'code': 200, 'msg': '密码修改成功', 'must_change_pwd': False})
 
 
 # ==================== 仓库管理 API ====================
@@ -498,10 +733,16 @@ def get_factories():
 @require_admin
 def add_factory():
     data = request.get_json(silent=True) or {}
-    name = str(data.get('name', '')).strip()
+    if not isinstance(data, dict):
+        data = {}
+    name = str(data.get('name', '') or '').strip()
     if not name:
         return jsonify({'code': 400, 'msg': '仓库名称不能为空'})
-    sort_order = data.get('sort_order', 0)
+    if len(name) > 100:
+        return jsonify({'code': 400, 'msg': '仓库名称不能超过 100 个字符'})
+    sort_order = _parse_int(data.get('sort_order', 0), default=0)
+    if sort_order is None:
+        return jsonify({'code': 400, 'msg': '排序号须为整数'})
     conn = get_db()
     try:
         conn.execute('INSERT INTO factories (name, sort_order, created_at) VALUES (?,?,?)',
@@ -518,20 +759,37 @@ def add_factory():
 @require_admin
 def update_factory(fid):
     data = request.get_json(silent=True) or {}
-    name = str(data.get('name', '')).strip()
-    sort_order = data.get('sort_order', 0)
+    if not isinstance(data, dict):
+        data = {}
+    name = str(data.get('name', '') or '').strip()
     if not name:
         return jsonify({'code': 400, 'msg': '仓库名称不能为空'})
+    if len(name) > 100:
+        return jsonify({'code': 400, 'msg': '仓库名称不能超过 100 个字符'})
     conn = get_db()
     try:
+        conn.execute('BEGIN IMMEDIATE')
         row = conn.execute('SELECT id, name, sort_order FROM factories WHERE id=?', (fid,)).fetchone()
         if not row:
+            conn.rollback()
             return jsonify({'code': 404, 'msg': '仓库不存在'}), 404
+        sort_order = _parse_int(data.get('sort_order', row['sort_order']), default=row['sort_order'])
+        if sort_order is None:
+            conn.rollback()
+            return jsonify({'code': 400, 'msg': '排序号须为整数'})
         conn.execute('UPDATE factories SET name=?, sort_order=? WHERE id=?', (name, sort_order, fid))
+        affected_in = affected_out = 0
+        if row['name'] != name:
+            # 订单表存的是仓库名称字符串，改名必须级联，避免历史单据变成孤儿名称
+            affected_in = conn.execute('UPDATE inbound_orders SET factory=? WHERE factory=?',
+                                       (name, row['name'])).rowcount
+            affected_out = conn.execute('UPDATE outbound_orders SET factory=? WHERE factory=?',
+                                        (name, row['name'])).rowcount
         conn.commit()
         changes = []
         if row['name'] != name:
-            changes.append(f'仓库名称: {row["name"]} → {name}')
+            changes.append(f'仓库名称: {row["name"]} → {name}'
+                           f'（同步更新入库单 {affected_in} 条、出库单 {affected_out} 条）')
         if str(row['sort_order']) != str(sort_order):
             changes.append(f'排序号: {row["sort_order"]} → {sort_order}')
         audit('factory_update', name, '；'.join(changes) if changes else '未发生变化')
@@ -539,17 +797,36 @@ def update_factory(fid):
     except sqlite3.IntegrityError:
         conn.rollback()
         return jsonify({'code': 400, 'msg': '仓库名称已存在'})
+    except sqlite3.Error:
+        conn.rollback()
+        app.logger.exception('update factory failed')
+        return jsonify({'code': 500, 'msg': '修改失败，请稍后重试'}), 500
 
 
 @app.route('/api/factories/<int:fid>', methods=['DELETE'])
 @require_admin
 def delete_factory(fid):
     conn = get_db()
-    row = conn.execute('SELECT id, name, sort_order FROM factories WHERE id=?', (fid,)).fetchone()
-    if not row:
-        return jsonify({'code': 404, 'msg': '仓库不存在'}), 404
-    conn.execute('DELETE FROM factories WHERE id=?', (fid,))
-    conn.commit()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT id, name, sort_order FROM factories WHERE id=?', (fid,)).fetchone()
+        if not row:
+            conn.rollback()
+            return jsonify({'code': 404, 'msg': '仓库不存在'}), 404
+        ref_in = conn.execute('SELECT COUNT(*) FROM inbound_orders WHERE factory=?',
+                              (row['name'],)).fetchone()[0]
+        ref_out = conn.execute('SELECT COUNT(*) FROM outbound_orders WHERE factory=?',
+                               (row['name'],)).fetchone()[0]
+        if ref_in or ref_out:
+            conn.rollback()
+            return jsonify({'code': 400, 'msg': f'仓库「{row["name"]}」已被入库单（{ref_in} 条）'
+                                               f'或出库单（{ref_out} 条）引用，无法删除'})
+        conn.execute('DELETE FROM factories WHERE id=?', (fid,))
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        app.logger.exception('delete factory failed')
+        return jsonify({'code': 500, 'msg': '删除失败，请稍后重试'}), 500
     audit('factory_delete', row['name'], f'仓库名称={row["name"]}；排序号={row["sort_order"]}')
     return jsonify({'code': 200, 'msg': '删除成功'})
 
@@ -568,19 +845,27 @@ def get_users():
 @require_admin
 def add_user():
     data = request.get_json(silent=True) or {}
-    username = str(data.get('username', '')).strip()
-    password = str(data.get('password', '')).strip()
+    if not isinstance(data, dict):
+        data = {}
+    username = str(data.get('username', '') or '').strip()
+    password = str(data.get('password', '') or '').strip()
     role = data.get('role', 'user')
     if role not in ('user', 'admin'):
-        role = 'user'
+        return jsonify({'code': 400, 'msg': '角色不合法'})
     if not username or not password:
         return jsonify({'code': 400, 'msg': '用户名和密码不能为空'})
+    if len(username) > 64 or len(password) > 128:
+        return jsonify({'code': 400, 'msg': '用户名或密码过长'})
+    if len(password) < PWD_MIN_LEN:
+        return jsonify({'code': 400, 'msg': f'密码长度至少 {PWD_MIN_LEN} 位'})
     conn = get_db()
     try:
-        conn.execute('INSERT INTO users (username, password, role, created_at) VALUES (?,?,?,?)',
+        # 管理员设置的初始密码仅作临时密码，首次登录必须修改
+        conn.execute('INSERT INTO users (username, password, role, created_at, must_change_pwd) '
+                     'VALUES (?,?,?,?,1)',
                      (username, hash_pwd(password), role, now_bj_str()))
         conn.commit()
-        audit('user_add', username, f'角色={_role_cn(role)}')
+        audit('user_add', username, f'角色={_role_cn(role)}；首次登录需修改密码')
         return jsonify({'code': 200, 'msg': '添加成功'})
     except sqlite3.IntegrityError:
         conn.rollback()
@@ -591,27 +876,39 @@ def add_user():
 @require_admin
 def update_user(uid):
     data = request.get_json(silent=True) or {}
-    password = str(data.get('password', '')).strip()
-    role = data.get('role', 'user')
-    if role not in ('user', 'admin'):
-        role = 'user'
+    if not isinstance(data, dict):
+        data = {}
+    password = str(data.get('password', '') or '').strip()
     conn = get_db()
     user = conn.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone()
     if not user:
         return jsonify({'code': 404, 'msg': '用户不存在'}), 404
+    role = data.get('role', user['role'])
+    if role not in ('user', 'admin'):
+        return jsonify({'code': 400, 'msg': '角色不合法'})
     if user['username'] == 'admin' and role != 'admin':
         return jsonify({'code': 400, 'msg': '不能修改超级管理员的角色'}), 400
-    if password:
-        conn.execute('UPDATE users SET password=?, role=? WHERE id=?', (hash_pwd(password), role, uid))
-    else:
-        conn.execute('UPDATE users SET role=? WHERE id=?', (role, uid))
-    conn.commit()
+    if len(password) > 128:
+        return jsonify({'code': 400, 'msg': '密码过长'})
+    if password and len(password) < PWD_MIN_LEN:
+        return jsonify({'code': 400, 'msg': f'密码长度至少 {PWD_MIN_LEN} 位'})
     changes = []
     if user['role'] != role:
         changes.append(f'角色: {_role_cn(user["role"])} → {_role_cn(role)}')
     if password:
-        changes.append('重置密码')
-    audit('user_update', user['username'], '；'.join(changes) if changes else '未发生变化')
+        changes.append('重置密码（下次登录须修改）')
+    if not changes:
+        audit('user_update', user['username'], '未发生变化')
+        return jsonify({'code': 200, 'msg': '修改成功'})
+    # 密码/角色变化后自增 session_ver，使该用户已有会话立即失效
+    new_ver = user['session_ver'] + 1
+    if password:
+        conn.execute('UPDATE users SET password=?, role=?, must_change_pwd=1, session_ver=? WHERE id=?',
+                     (hash_pwd(password), role, new_ver, uid))
+    else:
+        conn.execute('UPDATE users SET role=?, session_ver=? WHERE id=?', (role, new_ver, uid))
+    conn.commit()
+    audit('user_update', user['username'], '；'.join(changes))
     return jsonify({'code': 200, 'msg': '修改成功'})
 
 
@@ -636,15 +933,24 @@ def import_users():
     file = request.files.get('file')
     if not file:
         return jsonify({'code': 400, 'msg': '请选择文件'})
-    if not file.filename.lower().endswith('.csv'):
+    if not (file.filename or '').lower().endswith('.csv'):
         return jsonify({'code': 400, 'msg': '请上传 CSV 文件'})
+    raw = file.read(MAX_IMPORT_USERS_BYTES + 1)
+    if len(raw) > MAX_IMPORT_USERS_BYTES:
+        return jsonify({'code': 400, 'msg': f'文件过大，最大 {MAX_IMPORT_USERS_BYTES // 1024} KB'})
     try:
-        content = file.read().decode('utf-8-sig')
+        content = raw.decode('utf-8-sig')
     except UnicodeDecodeError:
         return jsonify({'code': 400, 'msg': '文件编码错误，请使用 UTF-8 CSV'})
-    rows = list(csv.reader(io.StringIO(content)))
+    try:
+        rows = list(csv.reader(io.StringIO(content)))
+    except csv.Error:
+        return jsonify({'code': 400, 'msg': 'CSV 格式错误'})
     if len(rows) < 2:
         return jsonify({'code': 400, 'msg': '文件内容为空'})
+    if len(rows) - 1 > MAX_IMPORT_USERS_ROWS:
+        return jsonify({'code': 400,
+                        'msg': f'单次最多导入 {MAX_IMPORT_USERS_ROWS} 个账号，当前 {len(rows) - 1} 个'})
     conn = get_db()
     added = skipped = 0
     added_names, skipped_names = [], []
@@ -656,10 +962,15 @@ def import_users():
             username, password, role = row[0].strip(), row[1].strip(), row[2].strip()
             if not username or not password:
                 errors.append(f'第{i}行：用户名或密码为空'); continue
+            if len(username) > 64 or len(password) > 128:
+                errors.append(f'第{i}行：用户名或密码过长'); continue
+            if len(password) < PWD_MIN_LEN:
+                errors.append(f'第{i}行：密码长度至少 {PWD_MIN_LEN} 位'); continue
             if role not in ('user', 'admin'):
                 role = 'user'
             try:
-                conn.execute('INSERT INTO users (username, password, role, created_at) VALUES (?,?,?,?)',
+                conn.execute('INSERT INTO users (username, password, role, created_at, must_change_pwd) '
+                             'VALUES (?,?,?,?,1)',
                              (username, hash_pwd(password), role, now_bj_str()))
                 added += 1
                 added_names.append(username)
@@ -667,16 +978,24 @@ def import_users():
                 skipped += 1
                 skipped_names.append(username)
         conn.commit()
-        detail = f'新增{added}个' + (f'（{"、".join(added_names)}）' if added_names else '') \
-                 + f'；跳过{skipped}个（已存在' + (f'：{"、".join(skipped_names)}' if skipped_names else '') + '）'
+
+        def _name_list(names):
+            return '、'.join(names[:30]) + (f' 等共{len(names)}个' if len(names) > 30 else '')
+
+        detail = f'新增{added}个' + (f'（{_name_list(added_names)}）' if added_names else '') \
+                 + f'；跳过{skipped}个（已存在' + (f'：{_name_list(skipped_names)}' if skipped_names else '') + '）'
+        if added:
+            detail += '；新增账号首次登录需修改密码'
         if errors:
-            detail += f'；错误{len(errors)}处：' + '；'.join(errors)
+            detail += f'；错误{len(errors)}处：' + '；'.join(errors[:30])
+            if len(errors) > 30:
+                detail += f' 等共{len(errors)}处'
         audit('user_import', file.filename or '', detail)
     except sqlite3.Error:
         conn.rollback()
         app.logger.exception('import users failed')
         return jsonify({'code': 500, 'msg': '导入失败，请稍后重试'}), 500
-    msg = f'导入完成：新增{added}个，跳过{skipped}个（已存在）'
+    msg = f'导入完成：新增{added}个（首次登录需修改密码），跳过{skipped}个（已存在）'
     if errors:
         msg += f'，{len(errors)}个错误'
     return jsonify({'code': 200, 'msg': msg, 'added': added, 'skipped': skipped, 'errors': errors})
@@ -712,10 +1031,12 @@ def audit_logs():
         else:
             where.append('1=0')
     if username:
-        where.append('username LIKE ?'); params.append(f'%{username}%')
+        where.append("username LIKE ? ESCAPE '\\'")
+        params.append(_like(username))
     if keyword:
-        like = f'%{keyword}%'
-        where.append('(target LIKE ? OR detail LIKE ? OR action LIKE ? OR ip LIKE ?)')
+        like = _like(keyword)
+        where.append("(target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' "
+                     "OR action LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\')")
         params.extend([like, like, like, like])
     if date_start:
         where.append('ts >= ?'); params.append(date_start + ' 00:00:00')
@@ -805,31 +1126,51 @@ def overview():
 @require_login
 def create_inbound():
     data = request.get_json(silent=True) or {}
-    factory = str(data.get('factory', '')).strip()
-    equipment = str(data.get('equipment', '')).strip()
-    package_type = str(data.get('package_type', '标包')).strip() or '标包'
-    items = data.get('items') or []
-    if not factory or not equipment or not items:
+    if not isinstance(data, dict):
+        return jsonify({'code': 400, 'msg': '请求数据格式错误'})
+    factory = str(data.get('factory', '') or '').strip()
+    equipment = str(data.get('equipment', '') or '').strip()
+    package_type = str(data.get('package_type', '标包') or '标包').strip() or '标包'
+    items = data.get('items')
+    if not factory or not equipment:
         return jsonify({'code': 400, 'msg': '参数不完整'})
+    if not isinstance(items, list) or not items:
+        return jsonify({'code': 400, 'msg': '参数不完整'})
+    if len(items) > MAX_ITEMS_PER_ORDER:
+        return jsonify({'code': 400,
+                        'msg': f'单次入库最多 {MAX_ITEMS_PER_ORDER} 条，当前 {len(items)} 条'})
     # 服务端校验条目，避免脏数据。
     # 注意：每行设备可独立输入（手机端卡片布局），list_no 必须用该行自己的设备，
     # 否则与前端预览 / 出库库存校验使用的 list_no 规则不一致。
     cleaned = []
-    for it in items:
-        b = str(it.get('batch_no', '')).strip()
-        e = str(it.get('equipment', '')).strip() or equipment
-        p = str(it.get('package_no', '')).strip()
-        try:
-            w = float(it.get('weight', 0))
-        except (ValueError, TypeError):
-            w = 0
-        if not b or not e or not p or w <= 0:
-            return jsonify({'code': 400, 'msg': '条目批号/设备/包号不能为空且质量须大于0'})
-        cleaned.append((b, e, p, w, f'{b}-{e}-{p}'))
-    order_no = gen_order_no('RK')
+    seen_list_nos = set()
+    for idx, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            return jsonify({'code': 400, 'msg': f'第{idx}条数据格式错误'})
+        b = str(it.get('batch_no', '') or '').strip()
+        e = str(it.get('equipment', '') or '').strip() or equipment
+        p = str(it.get('package_no', '') or '').strip()
+        w = _parse_weight(it.get('weight'))
+        if not b or not e or not p or w is None:
+            return jsonify({'code': 400,
+                            'msg': f'第{idx}条：批号/设备/包号不能为空且质量须为大于0的有限数字'})
+        list_no = f'{b}-{e}-{p}'
+        if list_no in seen_list_nos:
+            return jsonify({'code': 400, 'msg': f'第{idx}条清单包号 {list_no} 在本次提交中重复'})
+        seen_list_nos.add(list_no)
+        cleaned.append((b, e, p, w, list_no))
     conn = get_db()
+    if not _factory_exists(conn, factory):
+        return jsonify({'code': 400, 'msg': f'仓库「{factory}」不存在'})
+    order_no = gen_order_no('RK')
     try:
         conn.execute('BEGIN IMMEDIATE')
+        existing_in, existing_out = _find_existing_list_nos(conn, list(seen_list_nos))
+        conflict = next((ln for _, _, _, _, ln in cleaned
+                         if ln in existing_in or ln in existing_out), None)
+        if conflict:
+            conn.rollback()
+            return jsonify({'code': 409, 'msg': f'清单包号 {conflict} 已存在，请检查是否重复入库'}), 409
         conn.execute('INSERT INTO inbound_orders (order_no, factory, equipment, package_type, operator, created_at) '
                      'VALUES (?,?,?,?,?,?)',
                      (order_no, factory, equipment, package_type, session['user'], now_bj_str()))
@@ -845,6 +1186,9 @@ def create_inbound():
         audit('inbound_create', order_no,
               f'仓库={factory}；设备={equipment}；包装形式={package_type}；共{len(cleaned)}包：{items_text}')
         return jsonify({'code': 200, 'msg': '入库成功', 'order_no': order_no})
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'code': 409, 'msg': '清单包号已存在（可能并发重复提交），请刷新后重试'}), 409
     except sqlite3.Error:
         conn.rollback()
         app.logger.exception('create inbound failed')
@@ -854,30 +1198,42 @@ def create_inbound():
 @app.route('/api/inbound/query', methods=['GET'])
 @require_login
 def query_inbound():
-    date_start = request.args.get('date_start', '')
-    date_end = request.args.get('date_end', '')
-    factory = request.args.get('factory', '')
-    equipment = request.args.get('equipment', '')
-    batch_no = request.args.get('batch_no', '')
+    date_start = request.args.get('date_start', '').strip()
+    date_end = request.args.get('date_end', '').strip()
+    factory = request.args.get('factory', '').strip()
+    equipment = request.args.get('equipment', '').strip()
+    batch_no = request.args.get('batch_no', '').strip()
     sql = '''SELECT o.order_no, o.factory, o.equipment, o.package_type, o.operator, o.created_at,
                     i.seq, i.batch_no, i.equipment as item_line, i.package_no, i.list_no, i.weight
              FROM inbound_orders o JOIN inbound_items i ON o.order_no = i.order_no
              WHERE 1=1'''
     params = []
     if date_start:
+        if len(date_start) == 10 and date_start[4] == '-':
+            date_start += ' 00:00:00'
         sql += ' AND o.created_at >= ?'; params.append(date_start)
     if date_end:
+        # datetime-local 只到分钟（YYYY-MM-DD HH:MM），补齐 :59 避免漏掉结束分钟内的记录
+        if len(date_end) == 10 and date_end[4] == '-':
+            date_end += ' 23:59:59'
+        elif len(date_end) == 16:
+            date_end += ':59'
         sql += ' AND o.created_at <= ?'; params.append(date_end)
     if factory:
         sql += ' AND o.factory = ?'; params.append(factory)
     if equipment:
-        sql += ' AND o.equipment LIKE ?'; params.append(f'%{equipment}%')
+        sql += " AND o.equipment LIKE ? ESCAPE '\\'"; params.append(_like(equipment))
     if batch_no:
-        sql += ' AND i.batch_no LIKE ?'; params.append(f'%{batch_no}%')
-    sql += ' ORDER BY o.created_at DESC, i.seq'
+        sql += " AND i.batch_no LIKE ? ESCAPE '\\'"; params.append(_like(batch_no))
+    sql += ' ORDER BY o.created_at DESC, i.seq LIMIT ?'
+    params.append(QUERY_MAX_ROWS + 1)
     conn = get_db()
     rows = conn.execute(sql, params).fetchall()
-    return jsonify({'code': 200, 'data': [dict(r) for r in rows]})
+    truncated = len(rows) > QUERY_MAX_ROWS
+    if truncated:
+        rows = rows[:QUERY_MAX_ROWS]
+    return jsonify({'code': 200, 'data': [dict(r) for r in rows],
+                    'truncated': truncated, 'limit': QUERY_MAX_ROWS})
 
 
 # ==================== 库存查询与修改 ====================
@@ -888,29 +1244,39 @@ def query_inventory():
     factory = request.args.get('factory', '').strip()
     equipment = request.args.get('equipment', '').strip()
     list_no = request.args.get('list_no', '').strip()
-    # NOT EXISTS 配合 idx 优于 NOT IN 子查询
-    sql = '''SELECT ii.id, ii.order_no, ii.seq, ii.batch_no, ii.equipment,
+    try:
+        limit = int(request.args.get('limit', QUERY_MAX_ROWS))
+    except (TypeError, ValueError):
+        limit = QUERY_MAX_ROWS
+    limit = min(max(limit, 1), QUERY_HARD_MAX)
+    # NOT EXISTS 配合索引优于 NOT IN 子查询
+    base_sql = '''SELECT ii.id, ii.order_no, ii.seq, ii.batch_no, ii.equipment,
                     ii.package_no, ii.list_no, ii.weight,
                     io.factory, io.package_type, io.created_at as inbound_time
              FROM inbound_items ii JOIN inbound_orders io ON ii.order_no = io.order_no
              WHERE NOT EXISTS (SELECT 1 FROM outbound_items ob WHERE ob.list_no = ii.list_no)'''
     params = []
     if factory:
-        sql += ' AND io.factory = ?'; params.append(factory)
+        base_sql += ' AND io.factory = ?'; params.append(factory)
     if equipment:
-        sql += ' AND ii.equipment LIKE ?'; params.append(f'%{equipment}%')
+        base_sql += " AND ii.equipment LIKE ? ESCAPE '\\'"; params.append(_like(equipment))
     if list_no:
-        sql += ' AND ii.list_no LIKE ?'; params.append(f'%{list_no}%')
-    sql += ' ORDER BY ii.id DESC LIMIT 500'
+        base_sql += " AND ii.list_no LIKE ? ESCAPE '\\'"; params.append(_like(list_no))
     conn = get_db()
-    rows = conn.execute(sql, params).fetchall()
+    total = conn.execute(f'SELECT COUNT(*) FROM ({base_sql})', params).fetchone()[0]
+    rows = conn.execute(base_sql + ' ORDER BY ii.id DESC LIMIT ?',
+                        params + [limit + 1]).fetchall()
+    truncated = len(rows) > limit
+    if truncated:
+        rows = rows[:limit]
     result = [{
         'id': r['id'], 'order_no': r['order_no'], 'batch_no': r['batch_no'],
         'equipment': r['equipment'], 'package_no': r['package_no'], 'list_no': r['list_no'],
         'weight': r['weight'], 'factory': r['factory'],
         'package_type': r['package_type'] or '', 'inbound_time': r['inbound_time']
     } for r in rows]
-    return jsonify({'code': 200, 'data': result, 'total': len(result)})
+    return jsonify({'code': 200, 'data': result, 'total': total, 'truncated': truncated,
+                    'limit': limit})
 
 
 @app.route('/api/inventory/import', methods=['POST'])
@@ -918,6 +1284,8 @@ def query_inventory():
 def import_inventory():
     """批量导入库存：全部行校验通过后，按 仓库/设备/包装形式 分组生成入库单并原子提交。"""
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({'code': 400, 'msg': '请提供要导入的库存数据'})
     items = data.get('items')
     filename = str(data.get('filename', '') or '').strip()[:200]
     if not isinstance(items, list) or not items:
@@ -927,19 +1295,16 @@ def import_inventory():
 
     conn = get_db()
     factories = {r['name'] for r in conn.execute('SELECT name FROM factories')}
-    existing = {r['list_no'] for r in conn.execute('SELECT list_no FROM inbound_items')}
     seen = set()
-    cleaned = []
-    errors = []
+    records = []          # [row_no, row_dict, msgs]
+    candidates = []       # (records 下标, list_no) 需要查重
     for idx, it in enumerate(items, 1):
         if not isinstance(it, dict):
-            errors.append(f'第{idx}条：数据格式错误')
+            records.append([idx, None, ['数据格式错误']])
             continue
-        try:
-            row_no = int(it.get('row', idx))
-        except (TypeError, ValueError):
+        row_no = _parse_int(it.get('row', idx), default=idx)
+        if row_no is None or row_no < 1 or row_no > 1000000000:
             row_no = idx
-        prefix = f'第{row_no}行：'
         batch = str(it.get('batch_no', '') or '').strip()
         equipment = str(it.get('equipment', '') or '').strip()
         package_no = str(it.get('package_no', '') or '').strip()
@@ -959,26 +1324,39 @@ def import_inventory():
         raw_weight = it.get('weight')
         try:
             weight = float(str(raw_weight).strip())
+        except (TypeError, ValueError):
+            weight = 0.0
+            msgs.append('质量格式错误')
+        else:
             if not math.isfinite(weight) or weight <= 0:
                 msgs.append('质量须为大于 0 的数字')
-        except (TypeError, ValueError):
-            weight = 0
-            msgs.append('质量格式错误')
         list_no = f'{batch}-{equipment}-{package_no}'
         if batch and equipment and package_no:
             if list_no in seen:
                 msgs.append(f'清单包号 {list_no} 在文件中重复')
-            elif list_no in existing:
-                msgs.append(f'清单包号 {list_no} 已存在')
-            seen.add(list_no)
+            else:
+                seen.add(list_no)
+                candidates.append((len(records), list_no))
+        row = {
+            'row_no': row_no, 'batch_no': batch, 'equipment': equipment,
+            'package_no': package_no, 'weight': weight, 'factory': factory,
+            'package_type': package_type, 'list_no': list_no,
+        }
+        records.append([row_no, row, msgs])
+
+    # 只按候选清单包号分块查重，避免全表加载
+    existing_in, _ = _find_existing_list_nos(conn, [ln for _, ln in candidates])
+    for rec_idx, list_no in candidates:
+        if list_no in existing_in:
+            records[rec_idx][2].append(f'清单包号 {list_no} 已存在')
+
+    errors = []
+    cleaned = []
+    for row_no, row, msgs in records:
         if msgs:
-            errors.append(prefix + '；'.join(msgs))
-            continue
-        cleaned.append({
-            'batch_no': batch, 'equipment': equipment, 'package_no': package_no,
-            'weight': weight, 'factory': factory, 'package_type': package_type,
-            'list_no': list_no,
-        })
+            errors.append(f'第{row_no}行：' + '；'.join(msgs))
+        else:
+            cleaned.append(row)
 
     if errors:
         return jsonify({
@@ -997,6 +1375,19 @@ def import_inventory():
     created_orders = []
     try:
         conn.execute('BEGIN IMMEDIATE')
+        # 拿到写锁后在事务内再次查重，防止并发导入绕过校验
+        existing_in, existing_out = _find_existing_list_nos(conn, [r['list_no'] for r in cleaned])
+        conflicts = [r for r in cleaned
+                     if r['list_no'] in existing_in or r['list_no'] in existing_out]
+        if conflicts:
+            conn.rollback()
+            errs = [f'第{r["row_no"]}行：清单包号 {r["list_no"]} 已存在（可能已被其他操作导入）'
+                    for r in conflicts]
+            return jsonify({
+                'code': 400,
+                'msg': f'校验未通过（{len(errs)} 条有误），未导入任何数据',
+                'errors': errs[:100],
+            })
         for (factory, equipment, package_type), rows in groups.items():
             order_no = gen_order_no('RK')
             conn.execute(
@@ -1011,6 +1402,10 @@ def import_inventory():
                      row['list_no'], row['weight']))
             created_orders.append(order_no)
         conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'code': 409,
+                        'msg': '清单包号已存在（可能被并发导入），请刷新后重试'}), 409
     except sqlite3.Error:
         conn.rollback()
         app.logger.exception('import inventory failed')
@@ -1041,19 +1436,17 @@ def import_inventory():
 def update_inventory(item_id):
     """修改单条入库明细；仓库修改作用于该条目所属的整个入库单。"""
     data = request.get_json(silent=True) or {}
-    batch_no = str(data.get('batch_no', '')).strip()
-    equipment = str(data.get('equipment', '')).strip()
-    package_no = str(data.get('package_no', '')).strip()
-    weight = data.get('weight')
-    factory = str(data.get('factory', '')).strip()
-    if not batch_no or not equipment or not package_no or weight is None or not factory:
+    if not isinstance(data, dict):
+        return jsonify({'code': 400, 'msg': '请求数据格式错误'})
+    batch_no = str(data.get('batch_no', '') or '').strip()
+    equipment = str(data.get('equipment', '') or '').strip()
+    package_no = str(data.get('package_no', '') or '').strip()
+    factory = str(data.get('factory', '') or '').strip()
+    weight = _parse_weight(data.get('weight'))
+    if not batch_no or not equipment or not package_no or not factory:
         return jsonify({'code': 400, 'msg': '参数不完整'})
-    try:
-        weight = float(weight)
-        if weight < 0:
-            return jsonify({'code': 400, 'msg': '质量不能为负数'})
-    except (ValueError, TypeError):
-        return jsonify({'code': 400, 'msg': '质量格式错误'})
+    if weight is None:
+        return jsonify({'code': 400, 'msg': '质量须为大于 0 的有限数字'})
     new_list_no = f'{batch_no}-{equipment}-{package_no}'
     conn = get_db()
     try:
@@ -1065,11 +1458,20 @@ def update_inventory(item_id):
         if not row:
             conn.rollback()
             return jsonify({'code': 404, 'msg': '记录不存在'}), 404
+        if not _factory_exists(conn, factory):
+            conn.rollback()
+            return jsonify({'code': 400, 'msg': f'仓库「{factory}」不存在'}), 400
         old_list_no, order_no = row['list_no'], row['order_no']
+        shipped = conn.execute('SELECT 1 FROM outbound_items WHERE list_no=?',
+                               (old_list_no,)).fetchone()
+        if shipped:
+            conn.rollback()
+            return jsonify({'code': 409, 'msg': '该物料已出库，不能修改'}), 409
         if new_list_no != old_list_no:
             conflict = conn.execute('SELECT id FROM inbound_items WHERE list_no=? AND id!=?',
                                     (new_list_no, item_id)).fetchone()
-            if conflict:
+            if conflict or conn.execute('SELECT 1 FROM outbound_items WHERE list_no=?',
+                                        (new_list_no,)).fetchone():
                 conn.rollback()
                 return jsonify({'code': 409, 'msg': f'清单包号 {new_list_no} 已存在，请检查是否重复'}), 409
         conn.execute('UPDATE inbound_items SET batch_no=?, equipment=?, package_no=?, list_no=?, weight=? WHERE id=?',
@@ -1091,6 +1493,9 @@ def update_inventory(item_id):
             changes.append(f'清单包号: {old_list_no} → {new_list_no}')
         audit('inventory_update', new_list_no, '；'.join(changes) if changes else '未发生变化')
         return jsonify({'code': 200, 'msg': '修改成功', 'list_no': new_list_no})
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'code': 409, 'msg': f'清单包号 {new_list_no} 已存在，请检查是否重复'}), 409
     except sqlite3.Error:
         conn.rollback()
         app.logger.exception('update inventory failed')
@@ -1135,9 +1540,22 @@ def _check_stock(conn, items):
 @require_login
 def check_outbound_stock():
     data = request.get_json(silent=True) or {}
-    items = data.get('items') or []
-    if not items:
+    if not isinstance(data, dict):
+        return jsonify({'code': 400, 'msg': '请求数据格式错误'})
+    items = data.get('items')
+    if not isinstance(items, list) or not items:
         return jsonify({'code': 400, 'msg': '条目不能为空'})
+    if len(items) > MAX_ITEMS_PER_ORDER:
+        return jsonify({'code': 400,
+                        'msg': f'单次最多校验 {MAX_ITEMS_PER_ORDER} 条，当前 {len(items)} 条'})
+    for idx, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            return jsonify({'code': 400, 'msg': f'第{idx}条数据格式错误'})
+        b = str(it.get('batch_no', '') or '').strip()
+        e = str(it.get('equipment', '') or '').strip()
+        p = str(it.get('package_no', '') or '').strip()
+        if not b or not e or not p:
+            return jsonify({'code': 400, 'msg': f'第{idx}条批号/设备/包号不能为空'})
     conn = get_db()
     in_stock, no_stock = _check_stock(conn, items)
     return jsonify({'code': 200, 'in_stock': in_stock, 'no_stock': no_stock,
@@ -1149,28 +1567,36 @@ def check_outbound_stock():
 def create_outbound():
     """原子出库：BEGIN IMMEDIATE + INSERT..SELECT WHERE 存在入库且未被出库，杜绝重复出库。"""
     data = request.get_json(silent=True) or {}
-    factory = str(data.get('factory', '')).strip()
-    trip = str(data.get('trip', '')).strip()
-    items = data.get('items') or []
-    if not factory or not trip or not items:
+    if not isinstance(data, dict):
+        return jsonify({'code': 400, 'msg': '请求数据格式错误'})
+    factory = str(data.get('factory', '') or '').strip()
+    trip = str(data.get('trip', '') or '').strip()
+    items = data.get('items')
+    if not factory or not trip:
         return jsonify({'code': 400, 'msg': '参数不完整'})
+    if not isinstance(items, list) or not items:
+        return jsonify({'code': 400, 'msg': '参数不完整'})
+    if len(items) > MAX_ITEMS_PER_ORDER:
+        return jsonify({'code': 400,
+                        'msg': f'单次出库最多 {MAX_ITEMS_PER_ORDER} 条，当前 {len(items)} 条'})
+    cleaned = []
+    for idx, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            return jsonify({'code': 400, 'msg': f'第{idx}条数据格式错误'})
+        b = str(it.get('batch_no', '') or '').strip()
+        e = str(it.get('equipment', '') or '').strip()
+        p = str(it.get('package_no', '') or '').strip()
+        if not b or not e or not p:
+            return jsonify({'code': 400, 'msg': f'第{idx}条批号/设备/包号不能为空'})
+        w = _parse_weight(it.get('weight'))
+        if w is None:
+            return jsonify({'code': 400, 'msg': f'第{idx}条质量须为大于 0 的有限数字'})
+        cleaned.append((b, e, p, w, f'{b}-{e}-{p}'))
     conn = get_db()
+    if not _factory_exists(conn, factory):
+        return jsonify({'code': 400, 'msg': f'仓库「{factory}」不存在'})
     try:
         conn.execute('BEGIN IMMEDIATE')
-        cleaned = []
-        for it in items:
-            b = str(it.get('batch_no', '')).strip()
-            e = str(it.get('equipment', '')).strip()
-            p = str(it.get('package_no', '')).strip()
-            try:
-                w = float(it.get('weight', 0))
-            except (ValueError, TypeError):
-                w = 0
-            if b and e and p:
-                cleaned.append((b, e, p, w, f'{b}-{e}-{p}'))
-        if not cleaned:
-            conn.rollback()
-            return jsonify({'code': 400, 'msg': '没有有效条目'})
         order_no = gen_order_no('CK')
         conn.execute('INSERT INTO outbound_orders (order_no, factory, trip, operator, created_at) '
                      'VALUES (?,?,?,?,?)', (order_no, factory, trip, session['user'], now_bj_str()))
@@ -1205,6 +1631,9 @@ def create_outbound():
                         + (f'；{len(no_stock)} 条无库存已跳过' if no_stock else ''),
                         'order_no': order_no, 'in_stock_count': len(in_stock),
                         'no_stock_count': len(no_stock), 'no_stock': no_stock})
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'code': 409, 'msg': '出库条目已存在（可能并发重复出库），请刷新后重试'}), 409
     except sqlite3.Error:
         conn.rollback()
         app.logger.exception('create outbound failed')
@@ -1214,27 +1643,39 @@ def create_outbound():
 @app.route('/api/outbound/query', methods=['GET'])
 @require_login
 def query_outbound():
-    date = request.args.get('date', '')
-    factory = request.args.get('factory', '')
-    trip = request.args.get('trip', '')
-    batch_no = request.args.get('batch_no', '')
+    date = request.args.get('date', '').strip()
+    factory = request.args.get('factory', '').strip()
+    trip = request.args.get('trip', '').strip()
+    batch_no = request.args.get('batch_no', '').strip()
     sql = '''SELECT o.order_no, o.factory, o.trip, o.operator, o.created_at,
                     i.seq, i.batch_no, i.equipment, i.package_no, i.list_no, i.weight
              FROM outbound_orders o JOIN outbound_items i ON o.order_no = i.order_no
              WHERE 1=1'''
     params = []
     if date:
-        sql += ' AND date(o.created_at) = ?'; params.append(date)
+        try:
+            d0 = datetime.datetime.strptime(date, '%Y-%m-%d')
+        except ValueError:
+            return jsonify({'code': 400, 'msg': '日期格式应为 YYYY-MM-DD'})
+        d1 = d0 + datetime.timedelta(days=1)
+        # 用范围条件替换 date(created_at)=?，可命中 idx_ob_orders_created 索引
+        sql += ' AND o.created_at >= ? AND o.created_at < ?'
+        params.extend([d0.strftime('%Y-%m-%d 00:00:00'), d1.strftime('%Y-%m-%d 00:00:00')])
     if factory:
         sql += ' AND o.factory = ?'; params.append(factory)
     if trip:
-        sql += ' AND o.trip LIKE ?'; params.append(f'%{trip}%')
+        sql += " AND o.trip LIKE ? ESCAPE '\\'"; params.append(_like(trip))
     if batch_no:
-        sql += ' AND i.batch_no LIKE ?'; params.append(f'%{batch_no}%')
-    sql += ' ORDER BY o.created_at DESC, i.seq'
+        sql += " AND i.batch_no LIKE ? ESCAPE '\\'"; params.append(_like(batch_no))
+    sql += ' ORDER BY o.created_at DESC, i.seq LIMIT ?'
+    params.append(QUERY_MAX_ROWS + 1)
     conn = get_db()
     rows = conn.execute(sql, params).fetchall()
-    return jsonify({'code': 200, 'data': [dict(r) for r in rows]})
+    truncated = len(rows) > QUERY_MAX_ROWS
+    if truncated:
+        rows = rows[:QUERY_MAX_ROWS]
+    return jsonify({'code': 200, 'data': [dict(r) for r in rows],
+                    'truncated': truncated, 'limit': QUERY_MAX_ROWS})
 
 
 # ==================== 数据清理（管理员） ====================
@@ -1298,8 +1739,37 @@ def delete_records():
 
 # ==================== 数据库备份管理（管理员） ====================
 
+_BACKUP_NAME_RE = re.compile(r'^wms_(?:pre_upgrade_)?(\d{8})_(\d{6})\.db$')
+
+
 def _ensure_backup_dir():
     os.makedirs(BACKUP_DIR, exist_ok=True)
+    try:
+        os.chmod(BACKUP_DIR, 0o700)      # 备份含密码哈希等敏感数据，仅属主可访问
+    except OSError:
+        pass
+
+
+def _backup_display(name, path):
+    """返回 (展示时间文本, YYYYMMDD)；无法从文件名解析时回退到文件修改时间。"""
+    m = _BACKUP_NAME_RE.match(name)
+    if m:
+        d, t = m.group(1), m.group(2)
+        return (f'{d[:4]}-{d[4:6]}-{d[6:8]} {t[:2]}:{t[2:4]}:{t[4:6]}'), d
+    try:
+        dt = datetime.datetime.fromtimestamp(os.path.getmtime(path), BJ_TZ)
+    except OSError:
+        return name, ''
+    return dt.strftime('%Y-%m-%d %H:%M:%S'), dt.strftime('%Y%m%d')
+
+
+def _prune_and_audit_backups():
+    """清理超过 7 天的备份，并把清理数量写入审计日志。"""
+    deleted = _prune_old_backups()
+    if deleted:
+        audit('backup_cleanup', f'自动清理 {deleted} 个',
+              f'自动清理超过 {BACKUP_KEEP_DAYS} 天的过期备份文件 {deleted} 个')
+    return deleted
 
 
 @app.route('/api/backup/create', methods=['POST'])
@@ -1316,11 +1786,20 @@ def create_backup():
         dst = sqlite3.connect(dest)
         src.backup(dst)          # 在线一致性备份
         dst.close(); dst = None
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
         size = os.path.getsize(dest)
-        audit('backup_create', filename, f'文件大小={size} 字节')
+        cleaned = _prune_and_audit_backups()
+        detail = f'文件大小={size} 字节'
+        if cleaned:
+            detail += f'；自动清理超过 {BACKUP_KEEP_DAYS} 天的旧备份 {cleaned} 个'
+        audit('backup_create', filename, detail)
         return jsonify({'code': 200, 'msg': f'备份成功：{filename}',
-                        'filename': filename, 'size': size, 'created_at': ts[:8]})
-    except sqlite3.Error:
+                        'filename': filename, 'size': size, 'created_at': ts[:8],
+                        'keep_days': BACKUP_KEEP_DAYS, 'cleaned': cleaned})
+    except (sqlite3.Error, OSError):
         app.logger.exception('create backup failed')
         if os.path.exists(dest):
             try:
@@ -1339,45 +1818,54 @@ def create_backup():
 @require_admin
 def list_backups():
     _ensure_backup_dir()
-    files = sorted(glob.glob(os.path.join(BACKUP_DIR, 'wms_*.db')), reverse=True)
+    cleaned = _prune_and_audit_backups()
+    files = glob.glob(os.path.join(BACKUP_DIR, 'wms_*.db'))
+    try:
+        files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    except OSError:
+        files.sort(reverse=True)
     result = []
     for f in files:
         name = os.path.basename(f)
-        date_part = ''
-        display = name
+        display, date_part = _backup_display(name, f)
         try:
-            date_part = name[4:12]      # YYYYMMDD
-            time_part = name[13:19]     # HHMMSS
-            display = (f'{date_part[:4]}-{date_part[4:6]}-{date_part[6:8]} '
-                       f'{time_part[:2]}:{time_part[2:4]}:{time_part[4:6]}')
-        except (IndexError, ValueError):
-            pass
+            size = os.path.getsize(f)
+        except OSError:
+            size = 0
         result.append({'filename': name, 'display': display,
-                       'date': date_part if len(name) >= 12 else '',
-                       'size': os.path.getsize(f)})
-    return jsonify({'code': 200, 'data': result})
+                       'date': date_part, 'size': size})
+    return jsonify({'code': 200, 'data': result,
+                    'keep_days': BACKUP_KEEP_DAYS, 'cleaned': cleaned})
 
 
 @app.route('/api/backup/delete', methods=['POST'])
 @require_admin
 def delete_backups():
     data = request.get_json(silent=True) or {}
-    before_date = str(data.get('before_date', '')).strip()
+    if not isinstance(data, dict):
+        data = {}
+    before_date = str(data.get('before_date', '') or '').strip()
     if not before_date:
         return jsonify({'code': 400, 'msg': '请选择日期'})
     cutoff = before_date.replace('-', '')
     _ensure_backup_dir()
+    auto_cleaned = _prune_and_audit_backups()
     deleted, errors = 0, []
     for f in glob.glob(os.path.join(BACKUP_DIR, 'wms_*.db')):
         name = os.path.basename(f)
         try:
-            if name[4:12] < cutoff:
+            file_date = _backup_display(name, f)[1]
+            if file_date and file_date < cutoff:
                 os.remove(f)
                 deleted += 1
         except OSError as e:
             errors.append(str(e))
-    audit('backup_delete', before_date,
-          f'删除 {before_date} 之前的备份 {deleted} 个' + (f'，失败{len(errors)}个：' + '；'.join(errors[:5]) if errors else ''))
+    detail = f'删除 {before_date} 之前的备份 {deleted} 个'
+    if auto_cleaned:
+        detail += f'；另自动清理超过 {BACKUP_KEEP_DAYS} 天的过期备份 {auto_cleaned} 个'
+    if errors:
+        detail += f'，失败{len(errors)}个：' + '；'.join(errors[:5])
+    audit('backup_delete', before_date, detail)
     if errors:
         return jsonify({'code': 500, 'msg': '部分删除失败，请稍后重试', 'deleted': deleted})
     return jsonify({'code': 200, 'msg': f'已删除 {deleted} 个备份文件', 'deleted': deleted})

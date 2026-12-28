@@ -23,6 +23,7 @@
   - [部署后配置](#部署后配置)
 - [数据备份与恢复](#数据备份与恢复)
 - [目录结构](#目录结构)
+- [改动记录](#改动记录)
 - [私有版权](#私有版权)
 
 ---
@@ -104,9 +105,11 @@ WMS（Warehouse Management System）物料管理系统用于管理仓库物料�
 #### 👥 账号管理（管理员）
 
 - 新增 / 修改 / 删除系统账号
-- 两级权限：管理员（可管理仓库、账号、清理数据、备份）与普通用户（仅收发存操作）
-- 支持批量导入账号
+- 两级权限：管理员（可管理仓库、账号、清理数据、备份、审计日志）与普通用户（仅收发存操作）
+- 支持批量导入账号（CSV，限制 1MB / 200 个账号）
 - 密码使用 werkzeug 加盐哈希存储，旧 MD5 密码在登录时自动透明升级
+- **首次登录强制改密**：新库默认 admin、新建账号、导入账号、被管理员重置密码的账号，首次登录必须修改密码（至少 6 位）后才能使用系统
+- 修改密码、重置密码、改角色、删除账号后，该账号旧的登录会话立即失效
 
 #### 🏭 仓库管理（管理员）
 
@@ -125,11 +128,13 @@ WMS（Warehouse Management System）物料管理系统用于管理仓库物料�
 - 手动创建数据库备份（`sqlite3.backup()`，WAL 模式下安全一致）
 - 查看备份列表、删除旧备份
 - 升级前自动备份
+- **备份文件最多保留 7 天**：启动、创建、查看、删除时自动清理超过 7 天的 `backup/wms_*.db`，并写入审计日志
 
 #### 📋 审计日志
 
-- 记录登录、账号增删改、仓库增删改、入库、出库、库存修改、数据清理、备份等操作
-- 包含操作人、时间、操作类型、详情
+- 记录登录/登出/登录失败、改密、账号增删改导入、仓库增删改、入库、出库、库存修改/导入、数据清理、备份创建/删除/自动清理等操作
+- 包含操作人、角色、时间、操作类型、对象、详情、IP
+- 管理员可按模块、操作人、日期范围、关键字筛选并分页查看
 
 ### 技术特性
 
@@ -138,14 +143,20 @@ WMS（Warehouse Management System）物料管理系统用于管理仓库物料�
 | 特性 | 说明 |
 |---|---|
 | **原子出库** | `BEGIN IMMEDIATE` + `INSERT..SELECT WHERE NOT EXISTS`，配合 `list_no` 唯一索引，并发也不会重复出库 |
-| **会话密钥** | 首次启动自动生成随机 `.secret_key`，绝不硬编码；支持环境变量注入 |
-| **密码存储** | werkzeug scrypt 加盐哈希，旧 MD5 密码登录时自动升级 |
-| **WAL 模式** | 读写并发友好，备份使用 `sqlite3.backup()` 保证一致性 |
-| **外键约束** | 数据库层面保证关联数据完整性 |
+| **会话密钥** | 首次启动自动生成随机 `.secret_key`（0600），绝不硬编码；支持环境变量注入；不写进 systemd unit |
+| **密码存储** | werkzeug scrypt 加盐哈希，旧 MD5 密码登录时自动升级；首次登录强制改密 |
+| **会话校验** | 每次请求查库校验用户存在、角色与 `session_ver`；改密/重置密码/改角色/删号后旧会话立即失效 |
+| **CSRF 防护** | 所有写接口校验同源 `Origin`/`Referer` 或 `X-Requested-With` 请求头，拒绝外部来源与 `Origin: null` |
+| **安全响应头** | CSP（脚本仅允许本地 `'self'`）、`X-Frame-Options: DENY`、`nosniff`、`Referrer-Policy`；`/api/` 响应 `no-store` |
+| **请求限制** | 请求体最大 5MB；入库/出库单次最多 500 条；库存查询默认 5000 条、上限 20000 条并提示截断 |
+| **WAL 模式** | 读写并发友好，备份使用 `sqlite3.backup()` 保证一致性；数据库与备份文件权限 0600 |
+| **外键约束** | 数据库层面保证关联数据完整性；被单据引用的仓库禁止删除 |
 | **审计留痕** | 所有关键操作落库，可追溯 |
 | **统一时区** | 全部时间使用北京时间（UTC+8） |
-| **XSS 防护** | 前端使用 `data-action` + 事件委托，杜绝字符串拼接注入 |
-| **登录限速** | 同一来源 5 分钟内连续失败 5 次即锁定，返回 429，防暴力破解 |
+| **XSS 防护** | 前端事件委托 + 所有动态输出经 HTML 转义；导出库 SheetJS 本地托管 |
+| **登录限速** | 同一来源+用户名 5 分钟内连续失败 5 次即锁定（SQLite 持久化，多 worker 共享），返回 429 |
+| **非 root 运行** | Root 安装脚本创建专用系统用户 `wms` 运行服务，密钥等环境变量放 0600 的 `/etc/wms/wms.env` |
+| **备份保留** | 备份文件最多保留 7 天，自动清理并记审计 |
 
 #### 性能与运维
 
@@ -213,7 +224,9 @@ chmod +x install.sh
 sudo ./install.sh install
 ```
 
-安装完成后访问 `http://<服务器IP>:5000`，默认管理员 **admin / admin001**（请立即修改）。
+安装完成后访问 `http://<服务器IP>:5000`，默认管理员 **admin / admin001**（首次登录会强制要求修改密码，至少 6 位）。
+
+服务由专用系统用户 `wms`（非 root）运行，监听参数与会话密钥写入 `/etc/wms/wms.env`（0600，仅 root 可读）；应用目录 `/opt/wms` 归属 `wms`。可用 `WMS_SERVICE_USER=xxx` 自定义该用户名。
 
 #### 常用参数
 
@@ -332,18 +345,20 @@ curl -fsSL https://raw.githubusercontent.com/dakerclaw/wms/main/install-user.sh 
 | 服务类型 | 系统级 systemd | systemd --user |
 | 服务名 | `wms.service` | `wms.service`（用户级） |
 | 管理命令 | `systemctl ... wms` | `systemctl --user ... wms` |
+| 服务运行身份 | 专用系统用户 `wms`（非 root） | 当前普通用户 |
 | 日志 | `journalctl -u wms -f` | `journalctl --user -u wms -f` |
 | 需要 root | 全程 | 仅装系统依赖时 |
 | 退出登录后运行 | ✅ 默认 | ⚠️ 需 enable-linger |
 | 开机自启 | ✅ 默认 | ⚠️ 需 enable-linger |
-| 安装配置 | `/etc/wms/install.conf` | `<app-dir>/.install.conf` |
+| 安装配置 | `/etc/wms/install.conf` + `/etc/wms/wms.env` | `<app-dir>/.install.conf` |
 | 推荐场景 | 生产环境 | 个人测试 / 无 root 环境 |
 
 ### 部署后配置
 
 #### 修改默认密码
 
-首次登录后立即修改 `admin / admin001`。密码使用强哈希存储，管理员可在「账号管理」中重置。
+默认管理员为 `admin / admin001`。**首次登录会强制弹出不可关闭的改密窗口**，新密码至少 6 位且不能与原密码相同；改密完成前不能访问其他业务接口。
+新建账号、批量导入账号、管理员重置密码后的账号同样在首次登录时强制改密。密码使用强哈希存储，管理员可在「账号管理」中重置（重置后旧会话立即失效）。
 
 #### 反向代理（可选）
 
@@ -369,6 +384,25 @@ server {
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
 ```
+
+反代后建议同时设置 `WMS_TRUST_PROXY=1`，让应用信任 `X-Forwarded-For` / `X-Forwarded-Proto`（登录限速按真实来源 IP 计数、HTTPS 场景识别协议）。**不要**在未经过可信反代时开启该变量，否则客户端可伪造来源 IP。
+
+```bash
+# Root 方式
+sudo systemctl edit wms
+# 添加：
+[Service]
+Environment=WMS_TRUST_PROXY=1
+
+sudo systemctl daemon-reload && sudo systemctl restart wms
+
+# 普通用户方式
+systemctl --user edit wms   # 同样添加 Environment=WMS_TRUST_PROXY=1
+systemctl --user daemon-reload && systemctl --user restart wms
+```
+
+> 应用已对写接口做同源 CSRF 校验：浏览器跨站表单/脚本无法携带自定义请求头，跨站请求会被 403 拒绝。
+> 若确需跨域调用 API，需同时设置 `WMS_CORS_ORIGINS=https://a.example,https://b.example`（逗号分隔，默认空即仅同源）；直接调用 API 的脚本在无 `Origin`/`Referer` 时需带 `X-Requested-With: XMLHttpRequest`。
 
 #### 挂载到子路径（如 example.com/wms/）
 
@@ -413,7 +447,7 @@ systemctl --user daemon-reload && systemctl --user restart wms
 
 #### 启用 HTTPS
 
-部署 HTTPS 后，让会话 Cookie 带上 `Secure` 标记，编辑服务文件添加环境变量：
+部署 HTTPS（如 nginx 终止 TLS 后反代到本机 5000 端口）后，让会话 Cookie 带上 `Secure` 标记，并信任反代协议头：
 
 ```bash
 # Root 方式
@@ -421,10 +455,13 @@ sudo systemctl edit wms
 # 添加：
 [Service]
 Environment=WMS_HTTPS=1
+Environment=WMS_TRUST_PROXY=1
 
 # 普通用户方式
-systemctl --user edit wms
+systemctl --user edit wms   # 同样添加以上两行 Environment=
 ```
+
+> 说明：Root 安装脚本把监听地址/worker 数/HTTPS 开关/会话密钥放在 `/etc/wms/wms.env`（0600，仅 root 可读）；`update` 会按安装配置重写该文件，长期自定义变量请用 `systemctl edit wms` 的 drop-in 或修改 `/etc/wms/install.conf` 中的安装参数。
 
 #### 环境变量
 
@@ -432,12 +469,15 @@ systemctl --user edit wms
 |---|---|---|
 | `WMS_BIND` | 监听地址 | `0.0.0.0:5000` |
 | `WMS_WORKERS` | gunicorn 进程数 | `2` |
-| `WMS_SECRET_KEY` | 会话密钥（不设则自动生成） | 自动生成 |
+| `WMS_SECRET_KEY` | 会话密钥（不设则自动生成到 0600 的 `.secret_key` 文件，不写入 unit） | 自动生成 |
 | `WMS_HTTPS` | 设为 `1` 时 Cookie 带 Secure | `0` |
+| `WMS_TRUST_PROXY` | 设为 `1` 时信任反代 `X-Forwarded-*` 头（需在可信反代后开启） | `0` |
 | `WMS_DB_PATH` | 数据库路径 | `<app-dir>/wms.db` |
 | `WMS_BACKUP_DIR` | 备份目录 | `<app-dir>/backup` |
 | `WMS_BASE_PATH` | 子路径部署时的挂载前缀，如 `/wms/` | `/` |
-| `WMS_CORS_ORIGINS` | 跨域白名单（同源部署无需设置） | 空 |
+| `WMS_CORS_ORIGINS` | 跨域白名单（逗号分隔；默认空即仅允许同源） | 空 |
+| `WMS_MAX_BODY_BYTES` | 请求体大小上限（字节），超出返回 413 | `5242880`（5MB） |
+| `WMS_SERVICE_USER` | 仅 `install.sh` 使用：服务运行系统用户 | `wms` |
 
 ---
 
@@ -452,6 +492,10 @@ systemctl --user edit wms
 
 > ⚠️ 不要直接用 `cp` 复制 `wms.db`——WAL 模式下可能有未落盘数据。
 > 系统使用 `sqlite3.backup()`，能保证快照一致性。
+
+> 📌 **自动保留期限**：`backup/` 下的 `wms_*.db`（含升级前的 `wms_pre_upgrade_*.db`）最多保留 **7 天**。
+> 服务启动、创建备份、查看备份列表、删除备份时都会按文件修改时间自动清理超过 7 天的文件，并写入 `backup_cleanup` 审计日志。
+> 如需长期归档，请在到期前将备份文件复制到其他位置。
 
 ### 恢复
 
@@ -480,18 +524,66 @@ sudo systemctl start wms
 ├── gunicorn.conf.py          # gunicorn 配置
 ├── install.sh                # Root 一键脚本
 ├── install-user.sh           # 普通用户一键脚本
-├── .secret_key               # 自动生成的会话密钥（勿提交）
-├── wms.db                    # SQLite 数据库（自动生成）
+├── .secret_key               # 自动生成的会话密钥（0600，勿提交）
+├── wms.db                    # SQLite 数据库（0600，自动生成）
 ├── wms.db-wal / -shm         # WAL 临时文件
 ├── venv/                     # Python 虚拟环境
 ├── logs/                     # gunicorn 日志
-├── backup/                   # 数据库备份
+├── backup/                   # 数据库备份（0700，最多保留 7 天）
 ├── static/
 │   ├── css/style.css
-│   └── js/app.js
+│   └── js/
+│       ├── app.js
+│       └── vendor/
+│           └── xlsx.full.min.js  # SheetJS 0.20.3 本地副本（无外链 CDN）
 └── templates/
     └── index.html
 ```
+
+Root 方式额外生成 `/etc/wms/wms.env`（0600）存放监听地址、worker 数、HTTPS 开关与会话密钥；服务以专用系统用户 `wms` 运行。
+
+---
+
+## 改动记录
+
+### 2026-12-28 安全加固、首次登录强制改密与备份 7 天清理
+
+#### 认证与会话
+- 首次登录强制改密：`users.must_change_pwd` 标记，默认 `admin`（初始密码仍为 `admin001`）、新建账号、批量导入账号、管理员重置密码后的账号均需首次登录改密（不可关闭弹窗，至少 6 位且不能与原密码相同）；未改密前除改密/登出/会话查询外接口均返回 403。
+- 会话失效：新增 `users.session_ver`，每次请求查库校验用户存在、角色与版本；改密、重置密码、修改角色、删除账号后旧会话立即失效（401）。
+- 密码校验时序防护：不存在的用户名也执行一次等价哈希校验；旧 MD5 密码登录后透明升级为加盐哈希。
+- 登录限速从进程内字典迁移到 SQLite `login_throttle` 表，多 worker 共享、支持代理真实 IP，返回 429。
+- 修复：普通用户登出、登录失败审计的操作人记录更准确；未登录调用登出不再写审计。
+
+#### CSRF、响应头与请求限制
+- 所有 `/api/` 写方法强制同源校验：`Origin`/`Referer` 必须为当前 Host 或 `WMS_CORS_ORIGINS` 白名单，拒绝 `Origin: null`；无来源时必须携带 `X-Requested-With: XMLHttpRequest`（前端 `api()` 统一附带）。
+- 增加安全响应头：CSP（脚本仅允许本地 `'self'`）、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`；`/api/` 响应 `Cache-Control: no-store`。
+- 请求体上限 5MB（`WMS_MAX_BODY_BYTES`，超出返回 413）；入库/出库单次最多 500 条；账号导入限制 1MB / 200 行。
+- 静态资源改用本地托管的 SheetJS 0.20.3（`static/js/vendor/xlsx.full.min.js`），移除第三方 CDN，离线/内网可用。
+- 可选信任反向代理头：`WMS_TRUST_PROXY=1` 时启用 `ProxyFix`（配合 `WMS_HTTPS=1` 与 nginx 反代）。
+
+#### 数据校验与一致性
+- 统一质量校验：入库/出库/修改库存/导入库存均拒绝 `NaN`、`Infinity`、非数字、≤0；修改库存校验仓库存在；出库非法质量返回 400。
+- `items` 非数组或元素非对象返回 400（不再 500）；导入库存非法 `row` 优雅处理。
+- 入库提交内重复清单包号、历史重复清单包号返回 409/400；数据库增加 `inbound_items(list_no)` 与 `outbound_items(list_no)` 唯一索引，出库保持事务 + 唯一索引双重防重。
+- 修改库存：已出库物料禁止修改（409）；修改清单包号同时检查入库与出库冲突。
+- 仓库：排序号必须为整数；改名级联更新历史单据仓库名；被单据引用的仓库禁止删除。
+- 账号：角色白名单校验，缺省角色沿用原值；用户名/密码长度校验。
+- 查询：入库/出库查询日期终点补全到分钟末尾（`datetime-local` 不再漏掉结束分钟内记录）；出库查询改用范围条件走索引；入库/出库查询上限 5000 条（`limit` 可调，硬上限 20000），库存查询默认 5000 条，超限返回 `truncated` 并在前端提示缩小范围。
+- 审计查询 `username`/`keyword` 转义 `%`、`_` 通配符；审计详情/target 截断入库；新增 `password_change`、`backup_cleanup` 动作及动作/用户索引。
+- 修复 `escHtml(0)` 返回空、前端多处动态内容补转义（仓库、账号、备份、入库/出库/库存重量等）。
+- 前端提交按钮补防重复提交（登录、改密、入库/出库、账号导入、仓库/账号/库存修改、数据清理）；查询截断提示；导出文件名使用本地日期；导出组件缺失时友好提示。
+- 导入库存模板去掉不参与导入的「清单包号/入库时间」列，避免误导。
+
+#### 备份与部署
+- 备份文件（`backup/wms_*.db`，含升级前备份）最多保留 7 天：启动、创建、列表、删除时按 mtime 自动清理超期文件并写入审计日志；备份目录 0700、备份文件 0600；创建/列表接口返回 `keep_days` 与清理数量。
+- 数据库文件权限 0600；会话密钥 `.secret_key` 权限 0600；空密钥自动生成。
+- `install.sh`（Root）：创建专用系统用户 `wms`（`WMS_SERVICE_USER` 可改）运行服务，不再以 root 运行；监听地址/worker/HTTPS 开关/会话密钥写入 0600 的 `/etc/wms/wms.env`（`EnvironmentFile=`），不再写入 unit；升级时迁移用户与权限；卸载清理 env 文件。
+- `install-user.sh`（普通用户）：unit 不再写 `WMS_SECRET_KEY`，应用自动读取 0600 的 `.secret_key`；unit 文件权限 0600；安装提示首次登录强制改密与备份 7 天保留。
+- 文档同步更新安全特性、环境变量、反代/HTTPS 说明、备份保留期限与目录结构。
+
+#### 回归验证
+- 离线自动化：`tools/test_app.py`（98 项）、`tools/review_probe.py`（16 项）、`tools/check_inventory_import.py`、`tools/check_audit_log.py`、`tools/check_inventory_filter.py`、`tools/check_inventory_ui.mjs`、`tools/test_migrate.py`（旧库副本迁移与强制改密流程）全部通过。
 
 ---
 

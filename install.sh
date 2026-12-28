@@ -23,8 +23,10 @@ REPO_URL="${WMS_REPO:-https://github.com/dakerclaw/wms.git}"
 CONF_DIR="${WMS_CONF_DIR:-/etc/wms}"
 CONF_FILE="${CONF_DIR}/install.conf"
 SERVICE_NAME="${WMS_SERVICE:-wms}"
+SERVICE_USER="${WMS_SERVICE_USER:-wms}"
 DEFAULT_PORT="5000"
 DEFAULT_APP_DIR="${WMS_APP_DIR:-/opt/wms}"
+ENV_FILE="${CONF_DIR}/wms.env"
 
 # ---------- 输出辅助 ----------
 c_reset='\033[0m'; c_red='\033[31m'; c_grn='\033[32m'; c_yel='\033[33m'; c_cyn='\033[36m'
@@ -103,6 +105,18 @@ pip_install() {
   "$py" -m pip install -q -r "$APP_DIR/requirements.txt"
 }
 
+# ---------- 创建专用系统用户（最小权限运行服务，不使用 root）----------
+ensure_service_user() {
+  if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    info "创建系统用户 ${SERVICE_USER} ..."
+    local nologin=/usr/sbin/nologin
+    [ -x "$nologin" ] || nologin=/bin/false
+    useradd --system --home-dir "$APP_DIR" --no-create-home --shell "$nologin" "$SERVICE_USER" \
+      || die "创建系统用户 ${SERVICE_USER} 失败"
+  fi
+  ok "服务运行用户：${SERVICE_USER}"
+}
+
 # ---------- 写入 systemd unit ----------
 write_unit() {
   info "写入 systemd 服务 ${SERVICE_NAME}.service ..."
@@ -111,6 +125,20 @@ write_unit() {
     secret_key="$(cat "$APP_DIR/.secret_key")"
   fi
 
+  # 密钥等环境变量放 0600 的 env 文件（/etc/wms/wms.env），不写进 unit 文件
+  mkdir -p "$CONF_DIR"
+  (
+    umask 077
+    cat > "$ENV_FILE" <<ENV
+WMS_BIND=0.0.0.0:${PORT}
+WMS_WORKERS=2
+WMS_HTTPS=0
+${secret_key:+WMS_SECRET_KEY=${secret_key}}
+ENV
+  )
+  chmod 600 "$ENV_FILE"
+  chown root:root "$ENV_FILE" 2>/dev/null || true
+
   cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<UNIT
 [Unit]
 Description=WMS 物料管理系统
@@ -118,12 +146,10 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+User=${SERVICE_USER}
+Group=${SERVICE_USER}
 WorkingDirectory=${APP_DIR}
-Environment=WMS_BIND=0.0.0.0:${PORT}
-Environment=WMS_WORKERS=2
-Environment=WMS_HTTPS=0
-${secret_key:+Environment=WMS_SECRET_KEY=${secret_key}}
+EnvironmentFile=${ENV_FILE}
 ExecStart=${APP_DIR}/venv/bin/gunicorn -c ${APP_DIR}/gunicorn.conf.py app:app
 Restart=always
 RestartSec=5
@@ -221,6 +247,8 @@ cmd_install() {
 
   mkdir -p "$APP_DIR/logs" "$APP_DIR/backup"
 
+  ensure_service_user
+  chown -R "${SERVICE_USER}:${SERVICE_USER}" "$APP_DIR"
   write_unit
   systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
   systemctl restart "$SERVICE_NAME"
@@ -240,7 +268,8 @@ CONF
   if health_check; then
     printf "\n${c_grn}=== 安装完成 ===${c_reset}\n"
     printf "  访问地址：http://<服务器IP>:%s\n" "$PORT"
-    printf "  默认账号：admin / admin001 （请登录后立即修改）\n"
+    printf "  默认账号：admin / admin001 （首次登录会强制要求修改密码，至少 6 位）\n"
+    printf "  服务用户：%s（最小权限运行，非 root）\n" "$SERVICE_USER"
     printf "  服务管理：systemctl {start|stop|restart|status} %s\n" "$SERVICE_NAME"
     printf "  实时日志：journalctl -u %s -f\n\n" "$SERVICE_NAME"
   else
@@ -279,7 +308,9 @@ cmd_update() {
   info "更新依赖 ..."
   pip_install "$APP_DIR/venv/bin/python"
 
-  # 重新生成 unit（端口/密钥可能变化）
+  # 兼容旧版 root 部署：统一迁移到专用系统用户，并重新生成 unit / env 文件
+  ensure_service_user
+  chown -R "${SERVICE_USER}:${SERVICE_USER}" "$APP_DIR"
   write_unit
   systemctl restart "$SERVICE_NAME"
 
@@ -340,7 +371,7 @@ PY
     info "删除应用目录 $APP_DIR ..."
     rm -rf "$APP_DIR"
   fi
-  rm -f "$CONF_FILE"
+  rm -f "$CONF_FILE" "$ENV_FILE"
   rmdir "$CONF_DIR" 2>/dev/null || true
 
   printf "\n${c_grn}=== 卸载完成 ===${c_reset}\n"
@@ -349,7 +380,7 @@ PY
   else
     printf "  --purge 模式：数据库与应用目录已彻底删除，不可恢复\n"
   fi
-  printf "  注意：python3 / git 等系统包未卸载\n\n"
+  printf "  注意：python3 / git 等系统包未卸载；系统用户 %s 保留（如无其他用途可手动 userdel）\n\n" "$SERVICE_USER"
 }
 
 # ---------- 命令：help ----------
@@ -380,6 +411,7 @@ WMS 物料管理系统 —— 一键安装 / 更新 / 卸载脚本
   WMS_REPO       源码仓库地址
   WMS_CONF_DIR   配置目录，默认 /etc/wms
   WMS_SERVICE    systemd 服务名，默认 wms
+  WMS_SERVICE_USER 运行服务的系统用户，默认 wms（非 root）
   WMS_APP_DIR    默认应用目录，默认 /opt/wms
 
 要求：root 权限 + systemd + apt 系发行版（Debian/Ubuntu）

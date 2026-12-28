@@ -123,9 +123,8 @@ write_user_unit() {
   info "写入 systemd --user 服务 ${SERVICE_NAME}.service ..."
   mkdir -p "$USER_UNIT_DIR"
 
-  local secret_key=""
-  [ -f "$APP_DIR/.secret_key" ] && secret_key="$(cat "$APP_DIR/.secret_key")"
-
+  # 会话密钥不写入 unit 文件（用户级 unit 默认其他本地用户可读）：
+  # app.py 会自动读取 0600 权限的 ${APP_DIR}/.secret_key。
   cat > "${USER_UNIT_DIR}/${SERVICE_NAME}.service" <<UNIT
 [Unit]
 Description=WMS 物料管理系统（用户级）
@@ -137,7 +136,6 @@ WorkingDirectory=${APP_DIR}
 Environment=WMS_BIND=0.0.0.0:${PORT}
 Environment=WMS_WORKERS=2
 Environment=WMS_HTTPS=0
-${secret_key:+Environment=WMS_SECRET_KEY=${secret_key}}
 ExecStart=${APP_DIR}/venv/bin/gunicorn -c ${APP_DIR}/gunicorn.conf.py app:app
 Restart=always
 RestartSec=5
@@ -145,6 +143,7 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 UNIT
+  chmod 600 "${USER_UNIT_DIR}/${SERVICE_NAME}.service"
   systemctl --user daemon-reload
 }
 
@@ -266,7 +265,7 @@ CONF
   if health_check; then
     printf "\n${c_grn}=== 安装完成 ===${c_reset}\n"
     printf "  访问地址：http://<服务器IP>:%s\n" "$PORT"
-    printf "  默认账号：admin / admin001 （请登录后立即修改）\n"
+    printf "  默认账号：admin / admin001 （首次登录会强制要求修改密码，至少 6 位）\n"
     printf "  服务管理：systemctl --user {start|stop|restart|status} %s\n" "$SERVICE_NAME"
     printf "  实时日志：journalctl --user -u %s -f\n\n" "$SERVICE_NAME"
   else
@@ -407,6 +406,8 @@ WMS 物料管理系统 —— 普通用户一键安装 / 更新 / 卸载
   - 日志：journalctl --user -u wms -f
   - 仅「安装系统依赖」与「启用 linger」可能需要 sudo 密码
   - 建议执行一次  sudo loginctl enable-linger $USER  以便退出登录后继续运行、开机自启
+  - 备份文件最多保留 7 天，到期自动清理
+  - 默认管理员 admin/admin001 首次登录必须修改密码
 
 要求：systemd + apt 系发行版（Debian/Ubuntu）
 USAGE

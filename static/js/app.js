@@ -3,6 +3,9 @@
 // 全局仓库缓存
 let _factories = [];
 let _factoriesLoaded = false;
+// 登录态：是否处于“首次登录必须改密”状态 / 记下待进入系统的用户信息
+let _mustChangePwd = false;
+let _pendingUser = null;
 
 
 
@@ -17,6 +20,8 @@ function showToast(msg, type = 'success', duration = 2500) {
 }
 
 function showPage(id) {
+  // 未完成首次改密前不允许进入任何功能页
+  if (_mustChangePwd && id !== 'page-login') return;
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.getElementById(id).classList.add('active');
   // 进入账号管理时加载列表
@@ -87,6 +92,7 @@ function renderFactorySelect(selectId) {
 
 /**
  * 统一的 API 请求封装。
+ * - 统一附带 X-Requested-With 头，供后端 CSRF 同源校验
  * - POST/PUT/DELETE 支持 JSON 或 FormData（FormData 不设 Content-Type）
  * - GET 自动加 _t 时间戳，避免 304 缓存导致数据不刷新
  * - 网络异常 / 非 JSON 响应统一返回 {code, msg}，不向上抛
@@ -98,12 +104,13 @@ async function api(method, url, body, isForm = false) {
   }
   const opts = {
     method,
-    credentials: 'include'
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' }
   };
   if (isForm) {
     opts.body = body;
   } else {
-    opts.headers = { 'Content-Type': 'application/json' };
+    opts.headers['Content-Type'] = 'application/json';
     if (body !== undefined && body !== null) opts.body = JSON.stringify(body);
   }
   if (method === 'GET') {
@@ -111,41 +118,97 @@ async function api(method, url, body, isForm = false) {
   }
   try {
     const res = await fetch(url, opts);
+    let data;
     try {
-      return await res.json();
+      data = await res.json();
     } catch (e) {
       return { code: res.status, msg: `服务器错误 (${res.status})` };
     }
+    // 会话失效：回到登录页
+    if (data && data.code === 401 && !/\/api\/(login|me|logout)(\?|$)/.test(url)) {
+      _resetToLogin(data.msg || '登录状态已失效，请重新登录');
+      return data;
+    }
+    // 未完成首次改密：本应被后端拦截，兜底弹出强制改密框
+    if (data && data.code === 403 && data.must_change_pwd && !/\/api\/change-password/.test(url)) {
+      checkSession();
+    }
+    return data;
   } catch (e) {
     return { code: -1, msg: '网络异常，请检查连接后重试' };
   }
 }
 
-// ===================== 登录 =====================
+// ===================== 登录 / 改密 =====================
+function _resetToLogin(msg) {
+  _mustChangePwd = false;
+  _pendingUser = null;
+  const overlay = document.getElementById('force-pwd-overlay');
+  if (overlay) overlay.classList.remove('show');
+  const navbar = document.getElementById('navbar');
+  if (navbar) navbar.style.display = 'none';
+  const adminMenu = document.getElementById('admin-menu-card');
+  if (adminMenu) adminMenu.style.display = 'none';
+  showPage('page-login');
+  if (msg) showToast(msg, 'error');
+}
+
+function enterApp(username, role) {
+  document.getElementById('nav-username').textContent = '👤 ' + username;
+  document.getElementById('navbar').style.display = '';
+  // 管理员显示账号管理菜单
+  document.getElementById('admin-menu-card').style.display = role === 'admin' ? '' : 'none';
+  showPage('page-menu');
+}
+
+function showForcePwdModal(username) {
+  _mustChangePwd = true;
+  document.getElementById('force-pwd-user').textContent = username || '';
+  document.getElementById('force-pwd-old').value = '';
+  document.getElementById('force-pwd-new').value = '';
+  document.getElementById('force-pwd-confirm').value = '';
+  document.getElementById('navbar').style.display = 'none';
+  document.getElementById('admin-menu-card').style.display = 'none';
+  showPage('page-login');
+  document.getElementById('force-pwd-overlay').classList.add('show');
+  setTimeout(() => {
+    try { document.getElementById('force-pwd-old').focus(); } catch (_) {}
+  }, 50);
+}
+
 async function doLogin() {
+  const btn = document.getElementById('login-btn');
+  if (btn && btn.disabled) return;
   const username = document.getElementById('login-username').value.trim();
   const password = document.getElementById('login-password').value.trim();
   if (!username || !password) { showToast('请输入用户名和密码', 'error'); return; }
-  const res = await api('POST', '/api/login', { username, password });
-  if (res.code === 200) {
-    showToast('登录成功', 'success');
-    document.getElementById('nav-username').textContent = '👤 ' + res.username;
-    document.getElementById('navbar').style.display = '';
-    // 管理员显示账号管理菜单
-    document.getElementById('admin-menu-card').style.display = res.role === 'admin' ? '' : 'none';
-    showPage('page-menu');
-    // 清空登录框
-    document.getElementById('login-username').value = '';
-    document.getElementById('login-password').value = '';
-  } else {
-    showToast(res.msg, 'error');
+  if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
+  try {
+    const res = await api('POST', '/api/login', { username, password });
+    if (res.code === 200) {
+      // 清空登录框
+      document.getElementById('login-username').value = '';
+      document.getElementById('login-password').value = '';
+      _pendingUser = { username: res.username, role: res.role };
+      if (res.must_change_pwd) {
+        showToast('首次登录，请先修改密码', 'success');
+        showForcePwdModal(res.username);
+      } else {
+        _pendingUser = null;
+        showToast('登录成功', 'success');
+        enterApp(res.username, res.role);
+      }
+    } else {
+      showToast(res.msg || '登录失败', 'error');
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '登 录'; }
   }
 }
 
 async function logout() {
   await api('POST', '/api/logout');
-  document.getElementById('navbar').style.display = 'none';
-  showPage('page-login');
+  _resetToLogin();
   showToast('已退出登录');
 }
 
@@ -153,10 +216,41 @@ async function logout() {
 async function checkSession() {
   const res = await api('GET', '/api/me');
   if (res.code === 200) {
-    document.getElementById('nav-username').textContent = '👤 ' + res.user;
-    document.getElementById('navbar').style.display = '';
-    document.getElementById('admin-menu-card').style.display = res.role === 'admin' ? '' : 'none';
-    showPage('page-menu');
+    _pendingUser = { username: res.user, role: res.role };
+    if (res.must_change_pwd) {
+      showForcePwdModal(res.user);
+    } else {
+      _pendingUser = null;
+      enterApp(res.user, res.role);
+    }
+  }
+}
+
+async function submitForcePwd() {
+  const btn = document.getElementById('force-pwd-submit');
+  if (btn && btn.disabled) return;
+  const oldPwd = document.getElementById('force-pwd-old').value.trim();
+  const newPwd = document.getElementById('force-pwd-new').value.trim();
+  const confirmPwd = document.getElementById('force-pwd-confirm').value.trim();
+  if (!oldPwd || !newPwd || !confirmPwd) { showToast('请填写完整的密码信息', 'error'); return; }
+  if (newPwd.length < 6) { showToast('新密码长度至少 6 位', 'error'); return; }
+  if (newPwd === oldPwd) { showToast('新密码不能与原密码相同', 'error'); return; }
+  if (newPwd !== confirmPwd) { showToast('两次输入的新密码不一致', 'error'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+  try {
+    const res = await api('POST', '/api/change-password', { old_password: oldPwd, new_password: newPwd });
+    if (res.code === 200 && !res.must_change_pwd) {
+      document.getElementById('force-pwd-overlay').classList.remove('show');
+      _mustChangePwd = false;
+      showToast('密码修改成功', 'success');
+      const u = _pendingUser;
+      _pendingUser = null;
+      if (u) enterApp(u.username, u.role);
+    } else {
+      showToast(res.msg || '密码修改失败', 'error');
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '确认修改'; }
   }
 }
 
@@ -279,13 +373,14 @@ function renderIbTable() {
       <td class="row-break" aria-hidden="true"></td>
       <td data-row="3"><input type="text" inputmode="numeric" pattern="[0-9]*" value="${escHtml(item.equipment)}" oninput="this.value=this.value.replace(/[^0-9]/g,'');ibItems[${i}].equipment=this.value" placeholder="设备"></td>
       <td data-row="3"><input type="text" inputmode="numeric" pattern="[0-9]*" value="${escHtml(item.package_no)}" oninput="this.value=this.value.replace(/[^0-9]/g,'');ibItems[${i}].package_no=this.value" placeholder="包号"></td>
-      <td data-row="3"><input type="number" step="any" min="0" value="${item.weight||''}" oninput="ibItems[${i}].weight=parseFloat(this.value)||0" placeholder="质量" title="质量（kg）"></td>
+      <td data-row="3"><input type="number" step="any" min="0.01" value="${escHtml(item.weight||'')}" oninput="ibItems[${i}].weight=parseFloat(this.value)||0" placeholder="质量" title="质量（kg）"></td>
       <td data-row="1"><button class="btn btn-danger btn-sm" onclick="removeIbRow(${i})">删</button></td>
     </tr>
   `).join('');
 }
 
 function addIbRow() {
+  if (ibItems.length >= 500) { showToast('单次入库最多录入 500 条', 'error'); return; }
   // 添加行前先同步当前所有 input 的值到数组（防止手机端 oninput 未及时触发）
   syncCurrentInputs('ib-tbody', ibItems);
 
@@ -364,7 +459,7 @@ function previewInbound() {
   tbody.innerHTML = ibItems.map((item, i) => {
     const listNo = `${item.batch_no}-${item.equipment}-${item.package_no}`;
     totalWeight += (item.weight || 0);
-    return `<tr><td>${i + 1}</td><td>${escHtml(listNo)}</td><td>${item.weight}</td></tr>`;
+    return `<tr><td>${i + 1}</td><td>${escHtml(listNo)}</td><td>${escHtml(item.weight)}</td></tr>`;
   }).join('');
   document.getElementById('ib-confirm-total').textContent = ibItems.length;
   document.getElementById('ib-confirm-weight').textContent = totalWeight.toFixed(2);
@@ -376,20 +471,30 @@ function closeIbConfirm() {
   document.getElementById('ib-confirm-overlay').classList.remove('show');
 }
 
+let _ibSubmitting = false;
 async function submitInbound() {
-  const factory = document.querySelector('input[name="ib-factory"]:checked')?.value || '';
-  const pkgType = document.querySelector('input[name="ib-package-type"]:checked')?.value || '';
-  const line = ibItems[0].equipment.trim();
-  const res = await api('POST', '/api/inbound', {
-    factory, equipment: line, package_type: pkgType, items: ibItems
-  });
-  if (res.code === 200) {
-    closeIbConfirm();
-    showToast(`入库成功！单号：${res.order_no}`, 'success', 4000);
-    initIbPage();
-    showPage('page-menu');
-  } else {
-    showToast(res.msg || '提交失败', 'error');
+  if (_ibSubmitting) return;
+  const btn = document.getElementById('ib-confirm-submit');
+  _ibSubmitting = true;
+  if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+  try {
+    const factory = document.querySelector('input[name="ib-factory"]:checked')?.value || '';
+    const pkgType = document.querySelector('input[name="ib-package-type"]:checked')?.value || '';
+    const line = ibItems[0].equipment.trim();
+    const res = await api('POST', '/api/inbound', {
+      factory, equipment: line, package_type: pkgType, items: ibItems
+    });
+    if (res.code === 200) {
+      closeIbConfirm();
+      showToast(`入库成功！单号：${res.order_no}`, 'success', 4000);
+      initIbPage();
+      showPage('page-menu');
+    } else {
+      showToast(res.msg || '提交失败', 'error');
+    }
+  } finally {
+    _ibSubmitting = false;
+    if (btn) { btn.disabled = false; btn.textContent = '✔ 确认入库'; }
   }
 }
 
@@ -433,16 +538,22 @@ async function queryInbound() {
     return;
   }
   lastIbQueryData = res.data;
-  document.getElementById('iq-count').textContent = `共 ${res.data.length} 条`;
+  if (res.truncated) {
+    document.getElementById('iq-count').textContent =
+      `已显示前 ${res.data.length} 条（结果超过上限 ${res.limit || 5000} 条，已截断，请缩小查询范围）`;
+    showToast(`查询结果超过 ${res.limit || 5000} 条，已截断，请缩小查询范围`, 'error', 4000);
+  } else {
+    document.getElementById('iq-count').textContent = `共 ${res.data.length} 条`;
+  }
   tbody.innerHTML = res.data.map(r => `
     <tr>
       <td class="pc-only">${escHtml(r.order_no)}</td>
-      <td class="pc-only">${r.created_at}</td>
+      <td class="pc-only">${escHtml(r.created_at)}</td>
       <td class="pc-only">${escHtml(r.factory)}</td>
       <td class="pc-only">${escHtml(r.equipment)}</td>
-      <td>${r.seq}</td>
+      <td>${escHtml(r.seq)}</td>
       <td>${escHtml(r.list_no)}</td>
-      <td>${r.weight}</td>
+      <td>${escHtml(r.weight)}</td>
       <td class="pc-only">${escHtml(r.operator)}</td>
     </tr>
   `).join('');
@@ -452,9 +563,7 @@ function exportInbound() {
   if (!lastIbQueryData.length) { showToast('暂无数据可导出，请先查询', 'error'); return; }
   const headers = ['入库单号', '入库时间', '仓库', '设备', '序号', '清单包号', '重量(kg)', '操作员'];
   const rows = lastIbQueryData.map(r => [r.order_no, r.created_at, r.factory, r.equipment, r.seq, r.list_no, r.weight, r.operator]);
-  const now = new Date().toISOString().slice(0, 10);
-  downloadXLSX(`入库查询_${now}.xlsx`, headers, rows);
-  showToast('导出成功', 'success');
+  if (downloadXLSX(`入库查询_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 // ===================== 出库 =====================
@@ -482,13 +591,14 @@ function renderObTable() {
       <td class="row-break" aria-hidden="true"></td>
       <td data-row="3"><input type="text" inputmode="numeric" pattern="[0-9]*" value="${escHtml(item.equipment)}" oninput="this.value=this.value.replace(/[^0-9]/g,'');obItems[${i}].equipment=this.value" placeholder="设备"></td>
       <td data-row="3"><input type="text" inputmode="numeric" pattern="[0-9]*" value="${escHtml(item.package_no)}" oninput="this.value=this.value.replace(/[^0-9]/g,'');obItems[${i}].package_no=this.value" placeholder="包号"></td>
-      <td data-row="3"><input type="number" step="any" min="0" value="${item.weight||''}" oninput="obItems[${i}].weight=parseFloat(this.value)||0" placeholder="质量" title="质量（kg）"></td>
+      <td data-row="3"><input type="number" step="any" min="0.01" value="${escHtml(item.weight||'')}" oninput="obItems[${i}].weight=parseFloat(this.value)||0" placeholder="质量" title="质量（kg）"></td>
       <td data-row="1"><button class="btn btn-danger btn-sm" onclick="removeObRow(${i})">删</button></td>
     </tr>
   `).join('');
 }
 
 function addObRow() {
+  if (obItems.length >= 500) { showToast('单次出库最多录入 500 条', 'error'); return; }
   syncCurrentInputs('ob-tbody', obItems);
 
   const last = obItems[obItems.length - 1];
@@ -542,7 +652,7 @@ function previewOutbound() {
   tbody.innerHTML = obItems.map((item, i) => {
     const listNo = `${item.batch_no}-${item.equipment}-${item.package_no}`;
     totalWeight += (item.weight || 0);
-    return `<tr><td>${i + 1}</td><td>${escHtml(listNo)}</td><td>${item.weight}</td></tr>`;
+    return `<tr><td>${i + 1}</td><td>${escHtml(listNo)}</td><td>${escHtml(item.weight)}</td></tr>`;
   }).join('');
   document.getElementById('ob-confirm-total').textContent = obItems.length;
   document.getElementById('ob-confirm-weight').textContent = totalWeight.toFixed(2);
@@ -554,63 +664,81 @@ function closeObConfirm() {
   document.getElementById('ob-confirm-overlay').classList.remove('show');
 }
 
+let _obSubmitting = false;
 async function submitOutbound() {
-  const factory = document.querySelector('input[name="ob-factory"]:checked')?.value || '';
-  const trip = document.getElementById('ob-trip').value.trim();
-
-  // 先校验库存
-  const checkRes = await api('POST', '/api/outbound/check', { items: obItems });
-  if (checkRes.code !== 200) {
-    showToast(checkRes.msg || '库存校验失败', 'error');
-    return;
-  }
-
-  if (checkRes.no_stock_count > 0) {
-    // 有无库存条目，弹窗提醒
-    const tbody = document.getElementById('ob-no-stock-tbody');
-    tbody.innerHTML = checkRes.no_stock.map(item => {
-      const listNo = item.list_no || `${item.batch_no}-${item.equipment}-${item.package_no}`;
-      const reason = checkRes.in_stock.length === 0 ? '未入库或已出库' : '未入库或已出库';
-      return `<tr><td>${escHtml(listNo)}</td><td style="color:#ff4d4f;">${reason}</td></tr>`;
-    }).join('');
-
-    const tip = document.getElementById('ob-stock-warn-tip');
-    if (checkRes.in_stock_count > 0) {
-      tip.innerHTML = `有库存：<strong style="color:#52c41a;">${checkRes.in_stock_count} 条</strong>，无库存：<strong style="color:#ff4d4f;">${checkRes.no_stock_count} 条</strong>。点击下方按钮可仅出库有库存的条目。`;
-      document.getElementById('ob-stock-warn-ok').style.display = '';
-    } else {
-      tip.innerHTML = `<strong style="color:#ff4d4f;">所有条目均无库存</strong>，无法出库，请检查物料录入是否正确。`;
-      document.getElementById('ob-stock-warn-ok').style.display = 'none';
+  if (_obSubmitting) return;
+  const btn = document.getElementById('ob-confirm-submit');
+  _obSubmitting = true;
+  if (btn) { btn.disabled = true; btn.textContent = '校验中…'; }
+  try {
+    // 先校验库存
+    const checkRes = await api('POST', '/api/outbound/check', { items: obItems });
+    if (checkRes.code !== 200) {
+      showToast(checkRes.msg || '库存校验失败', 'error');
+      return;
     }
 
-    document.getElementById('ob-stock-warn-overlay').classList.add('show');
-    return;
-  }
+    if (checkRes.no_stock_count > 0) {
+      // 有无库存条目，弹窗提醒
+      const tbody = document.getElementById('ob-no-stock-tbody');
+      tbody.innerHTML = checkRes.no_stock.map(item => {
+        const listNo = item.list_no || `${item.batch_no}-${item.equipment}-${item.package_no}`;
+        const reason = '未入库或已出库';
+        return `<tr><td>${escHtml(listNo)}</td><td style="color:#ff4d4f;">${reason}</td></tr>`;
+      }).join('');
 
-  // 全部有库存，直接提交
-  await doSubmitOutbound();
+      const tip = document.getElementById('ob-stock-warn-tip');
+      if (checkRes.in_stock_count > 0) {
+        tip.innerHTML = `有库存：<strong style="color:#52c41a;">${checkRes.in_stock_count} 条</strong>，无库存：<strong style="color:#ff4d4f;">${checkRes.no_stock_count} 条</strong>。点击下方按钮可仅出库有库存的条目。`;
+        document.getElementById('ob-stock-warn-ok').style.display = '';
+      } else {
+        tip.innerHTML = `<strong style="color:#ff4d4f;">所有条目均无库存</strong>，无法出库，请检查物料录入是否正确。`;
+        document.getElementById('ob-stock-warn-ok').style.display = 'none';
+      }
+
+      document.getElementById('ob-stock-warn-overlay').classList.add('show');
+      return;
+    }
+
+    // 全部有库存，直接提交
+    await doSubmitOutbound(true);
+  } finally {
+    _obSubmitting = false;
+    if (btn) { btn.disabled = false; btn.textContent = '✔ 确认出库'; }
+  }
 }
 
 function closeObStockWarn() {
   document.getElementById('ob-stock-warn-overlay').classList.remove('show');
 }
 
-async function doSubmitOutbound() {
-  closeObStockWarn();
-  const factory = document.querySelector('input[name="ob-factory"]:checked')?.value || '';
-  const trip = document.getElementById('ob-trip').value.trim();
-  const res = await api('POST', '/api/outbound', { factory, trip, items: obItems });
-  if (res.code === 200) {
-    closeObConfirm();
-    let msg = `出库成功！单号：${res.order_no}`;
-    if (res.no_stock_count > 0) {
-      msg += `\n（${res.no_stock_count} 条无库存已跳过）`;
+async function doSubmitOutbound(alreadyLocked = false) {
+  if (!alreadyLocked) {
+    if (_obSubmitting) return;
+    _obSubmitting = true;
+  }
+  const btn = document.getElementById('ob-stock-warn-ok');
+  if (btn) btn.disabled = true;
+  try {
+    closeObStockWarn();
+    const factory = document.querySelector('input[name="ob-factory"]:checked')?.value || '';
+    const trip = document.getElementById('ob-trip').value.trim();
+    const res = await api('POST', '/api/outbound', { factory, trip, items: obItems });
+    if (res.code === 200) {
+      closeObConfirm();
+      let msg = `出库成功！单号：${res.order_no}`;
+      if (res.no_stock_count > 0) {
+        msg += `\n（${res.no_stock_count} 条无库存已跳过）`;
+      }
+      showToast(msg, 'success', 5000);
+      initObPage();
+      showPage('page-menu');
+    } else {
+      showToast(res.msg || '提交失败', 'error');
     }
-    showToast(msg, 'success', 5000);
-    initObPage();
-    showPage('page-menu');
-  } else {
-    showToast(res.msg || '提交失败', 'error');
+  } finally {
+    if (!alreadyLocked) _obSubmitting = false;
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -669,11 +797,17 @@ async function queryOutbound() {
   lastObOrderMap = orderMap;
 
   const orderList = Object.values(orderMap);
-  document.getElementById('oq-count').textContent = `共 ${orderList.length} 单`;
+  if (res.truncated) {
+    document.getElementById('oq-count').textContent =
+      `共 ${orderList.length} 单（明细已达上限 ${res.limit || 5000} 条，已截断，请缩小查询范围）`;
+    showToast(`查询结果超过 ${res.limit || 5000} 条，已截断，请缩小查询范围`, 'error', 4000);
+  } else {
+    document.getElementById('oq-count').textContent = `共 ${orderList.length} 单`;
+  }
   tbody.innerHTML = orderList.map(o => `
     <tr>
       <td><span class="order-link" data-action="show-ob-detail" data-order-no="${escHtml(o.order_no)}">${escHtml(o.order_no)}</span></td>
-      <td>${o.created_at}</td>
+      <td>${escHtml(o.created_at)}</td>
       <td>${escHtml(o.factory)}</td>
       <td>${escHtml(o.trip)}</td>
       <td>${o.items.length}</td>
@@ -688,9 +822,7 @@ function exportOutbound() {
   if (!lastObQueryData.length) { showToast('暂无数据可导出，请先查询', 'error'); return; }
   const headers = ['出库单号', '出库时间', '仓库', '车次', '物料批号', '设备', '包号', '清单包号', '重量(kg)', '操作员'];
   const rows = lastObQueryData.map(r => [r.order_no, r.created_at, r.factory, r.trip, r.batch_no, r.equipment, r.package_no, r.list_no, r.weight, r.operator]);
-  const now = new Date().toISOString().slice(0, 10);
-  downloadXLSX(`出库查询_${now}.xlsx`, headers, rows);
-  showToast('导出成功', 'success');
+  if (downloadXLSX(`出库查询_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 function showObDetail(orderNo) {
@@ -712,7 +844,7 @@ function showObDetail(orderNo) {
       <td class="pc-only">${escHtml(item.equipment)}</td>
       <td class="pc-only">${escHtml(item.package_no)}</td>
       <td>${escHtml(item.list_no)}</td>
-      <td>${item.weight}</td>
+      <td>${escHtml(item.weight)}</td>
     </tr>
   `).join('');
 
@@ -729,8 +861,7 @@ function exportOutboundDetail() {
   if (!order || !order.items.length) { showToast('无数据可导出', 'error'); return; }
   const headers = ['序号', '物料批号', '设备', '包号', '清单包号', '重量(kg)'];
   const rows = order.items.map((item, i) => [i + 1, item.batch_no, item.equipment, item.package_no, item.list_no, item.weight]);
-  downloadXLSX(`出库单_${orderNo}.xlsx`, headers, rows);
-  showToast('导出成功', 'success');
+  if (downloadXLSX(`出库单_${orderNo}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 // ===================== 仓库管理 =====================
@@ -750,31 +881,38 @@ async function loadFactories() {
   }
   tbody.innerHTML = _factories.map(f => `
     <tr>
-      <td>${f.id}</td>
+      <td>${escHtml(f.id)}</td>
       <td>${escHtml(f.name)}</td>
-      <td>${f.sort_order}</td>
-      <td>${f.created_at || ''}</td>
+      <td>${escHtml(f.sort_order)}</td>
+      <td>${escHtml(f.created_at || '')}</td>
       <td>
-        <button class="btn btn-primary btn-sm" data-action="edit-factory" data-id="${f.id}" data-name="${escHtml(f.name)}" data-order="${f.sort_order}">改</button>
-        <button class="btn btn-danger btn-sm" data-action="delete-factory" data-id="${f.id}" data-name="${escHtml(f.name)}">删</button>
+        <button class="btn btn-primary btn-sm" data-action="edit-factory" data-id="${escHtml(f.id)}" data-name="${escHtml(f.name)}" data-order="${escHtml(f.sort_order)}">改</button>
+        <button class="btn btn-danger btn-sm" data-action="delete-factory" data-id="${escHtml(f.id)}" data-name="${escHtml(f.name)}">删</button>
       </td>
     </tr>
   `).join('');
 }
 
+let _addFactoryBusy = false;
 async function addFactory() {
+  if (_addFactoryBusy) return;
   const name = document.getElementById('fm-name').value.trim();
   const order = parseInt(document.getElementById('fm-order').value) || 0;
   if (!name) { showToast('请输入仓库名称', 'error'); return; }
-  const res = await api('POST', '/api/factories', { name, sort_order: order });
-  if (res.code === 200) {
-    showToast('添加成功');
-    document.getElementById('fm-name').value = '';
-    document.getElementById('fm-order').value = '0';
-    invalidateFactoriesCache();
-    loadFactories();
-  } else {
-    showToast(res.msg || '添加失败', 'error');
+  _addFactoryBusy = true;
+  try {
+    const res = await api('POST', '/api/factories', { name, sort_order: order });
+    if (res.code === 200) {
+      showToast('添加成功');
+      document.getElementById('fm-name').value = '';
+      document.getElementById('fm-order').value = '0';
+      invalidateFactoriesCache();
+      loadFactories();
+    } else {
+      showToast(res.msg || '添加失败', 'error');
+    }
+  } finally {
+    _addFactoryBusy = false;
   }
 }
 
@@ -789,19 +927,26 @@ function closeEditFactory() {
   document.getElementById('edit-factory-overlay').classList.remove('show');
 }
 
+let _saveEditFactoryBusy = false;
 async function saveEditFactory() {
+  if (_saveEditFactoryBusy) return;
   const id = document.getElementById('edit-fid').value;
   const name = document.getElementById('edit-fname').value.trim();
   const order = parseInt(document.getElementById('edit-forder').value) || 0;
   if (!name) { showToast('仓库名称不能为空', 'error'); return; }
-  const res = await api('PUT', `/api/factories/${id}`, { name, sort_order: order });
-  if (res.code === 200) {
-    showToast('修改成功');
-    closeEditFactory();
-    invalidateFactoriesCache();
-    loadFactories();
-  } else {
-    showToast(res.msg || '修改失败', 'error');
+  _saveEditFactoryBusy = true;
+  try {
+    const res = await api('PUT', `/api/factories/${id}`, { name, sort_order: order });
+    if (res.code === 200) {
+      showToast('修改成功');
+      closeEditFactory();
+      invalidateFactoriesCache();
+      loadFactories();
+    } else {
+      showToast(res.msg || '修改失败', 'error');
+    }
+  } finally {
+    _saveEditFactoryBusy = false;
   }
 }
 
@@ -853,10 +998,18 @@ async function queryInventory() {
   }
   const data = res.data || [];
   lastInvQueryData = data;
-  countEl.textContent = data.length ? `共 ${data.length} 条` : '';
+  const total = typeof res.total === 'number' ? res.total : data.length;
+  const truncated = !!res.truncated || total > data.length;
   if (!data.length) {
+    countEl.textContent = '';
     tbody.innerHTML = '<tr><td colspan="9" class="no-data">暂无库存记录</td></tr>';
     return;
+  }
+  countEl.textContent = truncated
+    ? `共 ${total} 条，当前显示前 ${data.length} 条（已截断，请缩小查询范围）`
+    : `共 ${total} 条`;
+  if (truncated) {
+    showToast(`库存共 ${total} 条，当前仅显示前 ${data.length} 条，请缩小查询范围`, 'error', 4000);
   }
   tbody.innerHTML = data.map(item => `
     <tr>
@@ -864,10 +1017,10 @@ async function queryInventory() {
       <td>${escHtml(item.equipment)}</td>
       <td>${escHtml(item.package_no)}</td>
       <td>${escHtml(item.list_no)}</td>
-      <td>${item.weight}</td>
+      <td>${escHtml(item.weight)}</td>
       <td>${escHtml(item.factory)}</td>
       <td>${escHtml(item.package_type || '-')}</td>
-      <td>${item.inbound_time || ''}</td>
+      <td>${escHtml(item.inbound_time || '')}</td>
       <td><button class="btn btn-primary btn-sm" data-action="edit-inv" data-id="${item.id}" data-batch="${escHtml(item.batch_no)}" data-equipment="${escHtml(item.equipment)}" data-pkg="${escHtml(item.package_no)}" data-weight="${item.weight}" data-factory="${escHtml(item.factory)}">修改</button></td>
     </tr>
   `).join('');
@@ -888,9 +1041,7 @@ function exportInventory() {
     r.batch_no, r.equipment, r.package_no, r.list_no, r.weight,
     r.factory, r.package_type || '', r.inbound_time || ''
   ]);
-  const now = new Date().toISOString().slice(0, 10);
-  downloadXLSX(`库存查询_${now}.xlsx`, headers, rows);
-  showToast('导出成功', 'success');
+  if (downloadXLSX(`库存查询_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 // ===================== 库存导入 =====================
@@ -986,10 +1137,10 @@ function closeImportInventory() {
 
 function downloadInventoryTemplate() {
   const sampleFactory = (_factories[0] && _factories[0].name) || '仓库1';
-  const headers = ['物料批次', '设备', '包号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
-  const rows = [['PB-A100', '11', '1', 'PB-A100-11-1', 25.5, sampleFactory, '标包', '']];
-  downloadXLSX('库存导入模板.xlsx', headers, rows);
-  showToast('模板已下载', 'success');
+  // 清单包号由系统按「批次-设备-包号」生成、入库时间按导入时刻记录，模板不再包含这两列以免误导
+  const headers = ['物料批次', '设备', '包号', '质量（kg）', '仓库', '包装形式'];
+  const rows = [['PB-A100', '11', '1', 25.5, sampleFactory, '标包']];
+  if (downloadXLSX('库存导入模板.xlsx', headers, rows)) showToast('模板已下载', 'success');
 }
 
 async function doImportInventory() {
@@ -1053,7 +1204,9 @@ function closeInvEdit() {
   document.getElementById('inv-edit-overlay').classList.remove('show');
 }
 
+let _saveInvEditBusy = false;
 async function saveInvEdit() {
+  if (_saveInvEditBusy) return;
   const id = document.getElementById('inv-edit-id').value;
   const batch_no = document.getElementById('inv-edit-batch').value.trim();
   const equipment = document.getElementById('inv-edit-equipment').value.trim();
@@ -1064,20 +1217,25 @@ async function saveInvEdit() {
   if (!batch_no || !equipment || !package_no) {
     showToast('批次、设备、包号不能为空', 'error'); return;
   }
-  if (isNaN(weight) || weight < 0) {
-    showToast('质量格式错误', 'error'); return;
+  if (isNaN(weight) || !isFinite(weight) || weight <= 0) {
+    showToast('质量须为大于 0 的数字', 'error'); return;
   }
   if (!factory) {
     showToast('请选择仓库', 'error'); return;
   }
 
-  const res = await api('PUT', `/api/inventory/${id}`, { batch_no, equipment, package_no, weight, factory });
-  if (res.code === 200) {
-    showToast('修改成功', 'success');
-    closeInvEdit();
-    queryInventory();
-  } else {
-    showToast(res.msg || '修改失败', 'error');
+  _saveInvEditBusy = true;
+  try {
+    const res = await api('PUT', `/api/inventory/${id}`, { batch_no, equipment, package_no, weight, factory });
+    if (res.code === 200) {
+      showToast('修改成功', 'success');
+      closeInvEdit();
+      queryInventory();
+    } else {
+      showToast(res.msg || '修改失败', 'error');
+    }
+  } finally {
+    _saveInvEditBusy = false;
   }
 }
 
@@ -1096,31 +1254,39 @@ async function loadUsers() {
   }
   tbody.innerHTML = res.data.map(u => `
     <tr>
-      <td>${u.id}</td>
+      <td>${escHtml(u.id)}</td>
       <td>${escHtml(u.username)}</td>
       <td><span class="${u.role === 'admin' ? 'tag-admin' : 'tag-user'}">${u.role === 'admin' ? '管理员' : '普通用户'}</span></td>
-      <td>${u.created_at}</td>
+      <td>${escHtml(u.created_at)}</td>
       <td>
-        <button class="btn btn-warning btn-sm" data-action="edit-user" data-id="${u.id}" data-username="${escHtml(u.username)}" data-role="${escHtml(u.role)}">修改</button>
-        ${u.username !== 'admin' ? `<button class="btn btn-danger btn-sm" style="margin-left:6px;" data-action="delete-user" data-id="${u.id}" data-username="${escHtml(u.username)}">删除</button>` : ''}
+        <button class="btn btn-warning btn-sm" data-action="edit-user" data-id="${escHtml(u.id)}" data-username="${escHtml(u.username)}" data-role="${escHtml(u.role)}">修改</button>
+        ${u.username !== 'admin' ? `<button class="btn btn-danger btn-sm" style="margin-left:6px;" data-action="delete-user" data-id="${escHtml(u.id)}" data-username="${escHtml(u.username)}">删除</button>` : ''}
       </td>
     </tr>
   `).join('');
 }
 
+let _addUserBusy = false;
 async function addUser() {
+  if (_addUserBusy) return;
   const username = document.getElementById('um-username').value.trim();
   const password = document.getElementById('um-password').value.trim();
   const role = document.getElementById('um-role').value;
   if (!username || !password) { showToast('用户名和密码不能为空', 'error'); return; }
-  const res = await api('POST', '/api/users', { username, password, role });
-  if (res.code === 200) {
-    showToast('添加成功', 'success');
-    document.getElementById('um-username').value = '';
-    document.getElementById('um-password').value = '';
-    loadUsers();
-  } else {
-    showToast(res.msg, 'error');
+  if (password.length < 6) { showToast('密码长度至少 6 位', 'error'); return; }
+  _addUserBusy = true;
+  try {
+    const res = await api('POST', '/api/users', { username, password, role });
+    if (res.code === 200) {
+      showToast('添加成功', 'success');
+      document.getElementById('um-username').value = '';
+      document.getElementById('um-password').value = '';
+      loadUsers();
+    } else {
+      showToast(res.msg, 'error');
+    }
+  } finally {
+    _addUserBusy = false;
   }
 }
 
@@ -1136,17 +1302,25 @@ function closeEditUser() {
   document.getElementById('edit-user-overlay').classList.remove('show');
 }
 
+let _saveEditUserBusy = false;
 async function saveEditUser() {
+  if (_saveEditUserBusy) return;
   const uid = document.getElementById('edit-uid').value;
   const password = document.getElementById('edit-pwd').value.trim();
   const role = document.getElementById('edit-role').value;
-  const res = await api('PUT', `/api/users/${uid}`, { password, role });
-  if (res.code === 200) {
-    showToast('修改成功', 'success');
-    closeEditUser();
-    loadUsers();
-  } else {
-    showToast(res.msg, 'error');
+  if (password && password.length < 6) { showToast('密码长度至少 6 位', 'error'); return; }
+  _saveEditUserBusy = true;
+  try {
+    const res = await api('PUT', `/api/users/${uid}`, { password, role });
+    if (res.code === 200) {
+      showToast('修改成功', 'success');
+      closeEditUser();
+      loadUsers();
+    } else {
+      showToast(res.msg, 'error');
+    }
+  } finally {
+    _saveEditUserBusy = false;
   }
 }
 
@@ -1198,21 +1372,28 @@ function closeImportUsers() {
 }
 
 async function doImportUsers() {
+  const btn = document.getElementById('import-users-submit');
+  if (btn && btn.disabled) return;
   const fileInput = document.getElementById('import-users-file');
   if (!fileInput.files.length) { showToast('请选择 CSV 文件', 'error'); return; }
-  const formData = new FormData();
-  formData.append('file', fileInput.files[0]);
-  const data = await api('POST', '/api/users/import', formData, true);
-  if (data.code === 200) {
-    closeImportUsers();
-    let msg = data.msg;
-    if (data.errors && data.errors.length) {
-      msg += '\n' + data.errors.join('\n');
+  if (btn) { btn.disabled = true; btn.textContent = '导入中…'; }
+  try {
+    const formData = new FormData();
+    formData.append('file', fileInput.files[0]);
+    const data = await api('POST', '/api/users/import', formData, true);
+    if (data.code === 200) {
+      closeImportUsers();
+      let msg = data.msg;
+      if (data.errors && data.errors.length) {
+        msg += '\n' + data.errors.join('\n');
+      }
+      showToast(msg, 'success');
+      loadUsers();
+    } else {
+      showToast(data.msg || '导入失败', 'error');
     }
-    showToast(msg, 'success');
-    loadUsers();
-  } else {
-    showToast(data.msg || '导入失败', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '开始导入'; }
   }
 }
 
@@ -1274,6 +1455,7 @@ async function previewClean() {
   }
 }
 
+let _cleanBusy = false;
 async function doClean() {
   const date = document.getElementById('clean-date').value;
   if (!date) { showToast('请先选择日期', 'error'); return; }
@@ -1287,12 +1469,18 @@ async function doClean() {
     `将删除 ${date} 之前的记录：\n入库单 ${ibCount} 条，出库单 ${obCount} 条\n\n此操作不可撤销！`,
     '确认删除',
     async function() {
-      const data = await api('POST', '/api/records/delete', { before_date: date });
-      if (data.code === 200) {
-        showToast(data.msg, 'success');
-        closeCleanModal();
-      } else {
-        showToast(data.msg || '删除失败', 'error');
+      if (_cleanBusy) return;
+      _cleanBusy = true;
+      try {
+        const data = await api('POST', '/api/records/delete', { before_date: date });
+        if (data.code === 200) {
+          showToast(data.msg, 'success');
+          closeCleanModal();
+        } else {
+          showToast(data.msg || '删除失败', 'error');
+        }
+      } finally {
+        _cleanBusy = false;
       }
     }
   );
@@ -1336,8 +1524,8 @@ function _renderBackupList(list) {
   list.forEach((f, i) => {
     const bg = i % 2 === 0 ? '#fff' : '#fafafa';
     html += '<tr style="background:' + bg + ';">' +
-      '<td style="padding:7px 10px;color:#555;">' + f.filename + '</td>' +
-      '<td style="padding:7px 10px;text-align:center;color:#333;">' + f.display + '</td>' +
+      '<td style="padding:7px 10px;color:#555;">' + escHtml(f.filename) + '</td>' +
+      '<td style="padding:7px 10px;text-align:center;color:#333;">' + escHtml(f.display) + '</td>' +
       '<td style="padding:7px 10px;text-align:right;color:#888;">' + _formatSize(f.size) + '</td>' +
       '</tr>';
   });
@@ -1350,6 +1538,13 @@ async function loadBackupList() {
   wrap.innerHTML = '<div style="text-align:center;color:#bbb;padding:24px 0;font-size:13px;">加载中…</div>';
   const data = await api('GET', '/api/backup/list');
   if (data.code !== 200) { wrap.innerHTML = '<div style="color:#ff4d4f;padding:12px;">获取列表失败</div>'; return; }
+  const keepDays = data.keep_days || 7;
+  const keepTip = document.getElementById('backup-keep-tip');
+  if (keepTip) {
+    keepTip.textContent = `备份文件最多保留 ${keepDays} 天，超过 ${keepDays} 天的旧备份将自动清理（启动、创建备份或查看列表时触发）。`
+      + (data.cleaned ? `本次已自动清理 ${data.cleaned} 个过期备份。` : '');
+  }
+  if (data.cleaned) showToast(`已自动清理 ${data.cleaned} 个超过 ${keepDays} 天的旧备份`, 'success', 4000);
   _renderBackupList(data.data);
 }
 
@@ -1395,7 +1590,7 @@ async function doCreateBackup() {
   try {
     const data = await api('POST', '/api/backup/create');
     if (data.code === 200) {
-      showToast(data.msg, 'success');
+      showToast(data.cleaned ? `${data.msg}，并自动清理 ${data.cleaned} 个过期备份` : data.msg, 'success');
       // 如果当前有查询筛选，刷新查询结果；否则刷新全部列表
       if (backupFilterDate) {
         queryBackupList();
@@ -1500,7 +1695,7 @@ function resetAuditQuery() {
 
 // ===================== XSS防护 =====================
 function escHtml(str) {
-  if (!str) return '';
+  if (str === null || str === undefined) return '';
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -1509,15 +1704,32 @@ function escHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-// ===================== Excel 导出工具 =====================
+// ===================== 日期 / Excel 导出工具 =====================
+// 本地日期（YYYY-MM-DD），避免 toISOString() 的 UTC 时区偏移导致文件名日期错误
+function _todayLocal() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 function downloadXLSX(filename, headers, rows) {
-  const data = [headers, ...rows];
-  const ws = XLSX.utils.aoa_to_sheet(data);
-  // 设置列宽
-  ws['!cols'] = headers.map(() => ({ wch: 18 }));
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
-  XLSX.writeFile(wb, filename);
+  if (typeof XLSX === 'undefined' || !XLSX || !XLSX.utils) {
+    showToast('Excel 组件加载失败，请刷新页面后重试', 'error', 4000);
+    return false;
+  }
+  try {
+    const data = [headers, ...rows];
+    const ws = XLSX.utils.aoa_to_sheet(data);
+    // 设置列宽
+    ws['!cols'] = headers.map(() => ({ wch: 18 }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    XLSX.writeFile(wb, filename);
+    return true;
+  } catch (e) {
+    showToast('导出失败：' + (e && e.message ? e.message : '未知错误'), 'error');
+    return false;
+  }
 }
 
 // ===================== 初始化 =====================
