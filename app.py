@@ -16,6 +16,7 @@ import secrets
 import csv
 import io
 import glob
+import math
 import time
 import logging
 import threading
@@ -312,6 +313,7 @@ AUDIT_ACTIONS = {
     'inbound_create': ('inbound',   '物料入库'),
     'outbound_create': ('outbound', '物料出库'),
     'inventory_update': ('inventory', '修改库存'),
+    'inventory_import': ('inventory', '导入库存'),
     'factory_add':    ('factory',   '新增仓库'),
     'factory_update': ('factory',   '修改仓库'),
     'factory_delete': ('factory',   '删除仓库'),
@@ -909,6 +911,129 @@ def query_inventory():
         'package_type': r['package_type'] or '', 'inbound_time': r['inbound_time']
     } for r in rows]
     return jsonify({'code': 200, 'data': result, 'total': len(result)})
+
+
+@app.route('/api/inventory/import', methods=['POST'])
+@require_login
+def import_inventory():
+    """批量导入库存：全部行校验通过后，按 仓库/设备/包装形式 分组生成入库单并原子提交。"""
+    data = request.get_json(silent=True) or {}
+    items = data.get('items')
+    filename = str(data.get('filename', '') or '').strip()[:200]
+    if not isinstance(items, list) or not items:
+        return jsonify({'code': 400, 'msg': '请提供要导入的库存数据'})
+    if len(items) > 2000:
+        return jsonify({'code': 400, 'msg': f'单次最多导入 2000 条，当前 {len(items)} 条'})
+
+    conn = get_db()
+    factories = {r['name'] for r in conn.execute('SELECT name FROM factories')}
+    existing = {r['list_no'] for r in conn.execute('SELECT list_no FROM inbound_items')}
+    seen = set()
+    cleaned = []
+    errors = []
+    for idx, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            errors.append(f'第{idx}条：数据格式错误')
+            continue
+        try:
+            row_no = int(it.get('row', idx))
+        except (TypeError, ValueError):
+            row_no = idx
+        prefix = f'第{row_no}行：'
+        batch = str(it.get('batch_no', '') or '').strip()
+        equipment = str(it.get('equipment', '') or '').strip()
+        package_no = str(it.get('package_no', '') or '').strip()
+        factory = str(it.get('factory', '') or '').strip()
+        package_type = str(it.get('package_type', '') or '').strip() or '标包'
+        msgs = []
+        if not batch:
+            msgs.append('物料批号为空')
+        if not equipment:
+            msgs.append('设备为空')
+        if not package_no:
+            msgs.append('包号为空')
+        if not factory:
+            msgs.append('仓库为空')
+        elif factory not in factories:
+            msgs.append(f'仓库「{factory}」不存在')
+        raw_weight = it.get('weight')
+        try:
+            weight = float(str(raw_weight).strip())
+            if not math.isfinite(weight) or weight <= 0:
+                msgs.append('质量须为大于 0 的数字')
+        except (TypeError, ValueError):
+            weight = 0
+            msgs.append('质量格式错误')
+        list_no = f'{batch}-{equipment}-{package_no}'
+        if batch and equipment and package_no:
+            if list_no in seen:
+                msgs.append(f'清单包号 {list_no} 在文件中重复')
+            elif list_no in existing:
+                msgs.append(f'清单包号 {list_no} 已存在')
+            seen.add(list_no)
+        if msgs:
+            errors.append(prefix + '；'.join(msgs))
+            continue
+        cleaned.append({
+            'batch_no': batch, 'equipment': equipment, 'package_no': package_no,
+            'weight': weight, 'factory': factory, 'package_type': package_type,
+            'list_no': list_no,
+        })
+
+    if errors:
+        return jsonify({
+            'code': 400,
+            'msg': f'校验未通过（{len(errors)} 条有误），未导入任何数据',
+            'errors': errors[:100],
+        })
+
+    # 按 仓库 + 设备 + 包装形式 分组，每组生成一张入库单
+    groups = {}
+    for row in cleaned:
+        key = (row['factory'], row['equipment'], row['package_type'])
+        groups.setdefault(key, []).append(row)
+
+    now = now_bj_str()
+    created_orders = []
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        for (factory, equipment, package_type), rows in groups.items():
+            order_no = gen_order_no('RK')
+            conn.execute(
+                'INSERT INTO inbound_orders (order_no, factory, equipment, package_type, operator, created_at) '
+                'VALUES (?,?,?,?,?,?)',
+                (order_no, factory, equipment, package_type, session['user'], now))
+            for seq, row in enumerate(rows, 1):
+                conn.execute(
+                    'INSERT INTO inbound_items (order_no, seq, batch_no, equipment, package_no, list_no, weight) '
+                    'VALUES (?,?,?,?,?,?,?)',
+                    (order_no, seq, row['batch_no'], row['equipment'], row['package_no'],
+                     row['list_no'], row['weight']))
+            created_orders.append(order_no)
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        app.logger.exception('import inventory failed')
+        return jsonify({'code': 500, 'msg': '导入失败，请稍后重试'}), 500
+
+    orders_text = '、'.join(created_orders)
+    if len(created_orders) <= 3:
+        target = orders_text
+    else:
+        target = f'{created_orders[0]} 等{len(created_orders)}张单'
+    items_text = '；'.join(
+        f'{i}) 仓库={row["factory"]} 物料批号={row["batch_no"]} 设备={row["equipment"]} '
+        f'包号={row["package_no"]} 质量={_fmt_num(row["weight"])}kg 清单包号={row["list_no"]}'
+        for i, row in enumerate(cleaned, 1))
+    detail = (f'导入文件={filename or "未命名"}；生成入库单 {len(created_orders)} 张（{orders_text}）；'
+              f'共导入 {len(cleaned)} 包：{items_text}')
+    audit('inventory_import', target, detail)
+    return jsonify({
+        'code': 200,
+        'msg': f'导入成功：共 {len(cleaned)} 包，生成 {len(created_orders)} 张入库单',
+        'count': len(cleaned),
+        'order_nos': created_orders,
+    })
 
 
 @app.route('/api/inventory/<int:item_id>', methods=['PUT'])

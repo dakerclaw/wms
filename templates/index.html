@@ -558,6 +558,8 @@
       <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
         <button class="btn btn-default" onclick="clearInvQuery()">清空</button>
         <button class="btn btn-primary" onclick="queryInventory()">🔍 查询</button>
+        <button class="btn btn-success" onclick="exportInventory()">📥 导出Excel</button>
+        <button class="btn btn-default" onclick="openImportInventory()">📤 导入库存</button>
       </div>
     </div>
     <div class="card">
@@ -623,6 +625,30 @@
     <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:12px;margin-top:20px;">
       <button class="btn btn-default" onclick="closeInvEdit()">取消</button>
       <button class="btn btn-primary" onclick="saveInvEdit()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 导入库存弹窗 -->
+<div class="confirm-overlay" id="import-inv-overlay" style="z-index:1050;">
+  <div class="confirm-modal" style="width:540px;">
+    <h3>📤 导入库存</h3>
+    <p style="margin-top:12px;font-size:13px;color:#888;line-height:1.7;">
+      请上传 Excel（.xlsx / .xls）或 CSV 文件。第一行为表头，列说明：<br>
+      必填列：<strong>物料批次、设备、包号、质量（kg）、仓库</strong><br>
+      可选列：包装形式（默认「标包」）；清单包号按「批次-设备-包号」自动生成；入库时间按导入时刻记录。<br>
+      校验未通过或清单包号已存在时，整批数据不会导入。
+    </p>
+    <div style="margin-top:14px;">
+      <input type="file" id="import-inv-file" accept=".xlsx,.xls,.csv" style="font-size:14px;">
+    </div>
+    <div style="margin-top:10px;">
+      <button class="btn btn-default btn-sm" onclick="downloadInventoryTemplate()">📥 下载导入模板</button>
+    </div>
+    <div id="import-inv-result" style="display:none;margin-top:12px;padding:10px 14px;border-radius:6px;font-size:13px;line-height:1.7;"></div>
+    <div class="modal-actions" style="display:flex;gap:12px;margin-top:20px;justify-content:flex-end;">
+      <button class="btn btn-default" onclick="closeImportInventory()">取消</button>
+      <button class="btn btn-primary" id="import-inv-submit" onclick="doImportInventory()">开始导入</button>
     </div>
   </div>
 </div>

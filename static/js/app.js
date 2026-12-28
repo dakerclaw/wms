@@ -820,6 +820,8 @@ function deleteFactory(id, name) {
 
 // ===================== 库存查询 =====================
 
+let lastInvQueryData = [];
+
 async function initInventoryPage() {
   await loadFactoriesCache();
   renderFactorySelect('inv-factory');
@@ -829,6 +831,7 @@ async function initInventoryPage() {
   if (factorySel) factorySel.value = '';
   document.getElementById('inv-equipment').value = '';
   document.getElementById('inv-list-no').value = '';
+  lastInvQueryData = [];
   document.getElementById('inv-tbody').innerHTML = '<tr><td colspan="9" class="no-data">请输入查询条件后点击查询</td></tr>';
   document.getElementById('inv-count').textContent = '';
 }
@@ -843,11 +846,13 @@ async function queryInventory() {
   const tbody = document.getElementById('inv-tbody');
   const countEl = document.getElementById('inv-count');
   if (res.code !== 200) {
+    lastInvQueryData = [];
     tbody.innerHTML = `<tr><td colspan="9" class="no-data">查询失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
     countEl.textContent = '';
     return;
   }
   const data = res.data || [];
+  lastInvQueryData = data;
   countEl.textContent = data.length ? `共 ${data.length} 条` : '';
   if (!data.length) {
     tbody.innerHTML = '<tr><td colspan="9" class="no-data">暂无库存记录</td></tr>';
@@ -874,6 +879,160 @@ function clearInvQuery() {
   document.getElementById('inv-equipment').value = '';
   document.getElementById('inv-list-no').value = '';
   queryInventory();
+}
+
+function exportInventory() {
+  if (!lastInvQueryData.length) { showToast('暂无数据可导出，请先查询', 'error'); return; }
+  const headers = ['物料批次', '设备', '包号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
+  const rows = lastInvQueryData.map(r => [
+    r.batch_no, r.equipment, r.package_no, r.list_no, r.weight,
+    r.factory, r.package_type || '', r.inbound_time || ''
+  ]);
+  const now = new Date().toISOString().slice(0, 10);
+  downloadXLSX(`库存查询_${now}.xlsx`, headers, rows);
+  showToast('导出成功', 'success');
+}
+
+// ===================== 库存导入 =====================
+
+const INV_IMPORT_HEADERS = {
+  batch_no: ['物料批次', '物料批号', '批次', '批号'],
+  equipment: ['设备'],
+  package_no: ['包号'],
+  weight: ['质量（kg）', '质量', '重量（kg）', '重量'],
+  factory: ['仓库', '厂区'],
+  package_type: ['包装形式']
+};
+
+function _normImportHeader(s) {
+  return String(s == null ? '' : s).trim().replace(/\s+/g, '')
+    .replace(/\(/g, '（').replace(/\)/g, '）').toUpperCase();
+}
+
+// 把二维表（首行表头）解析为后端 /api/inventory/import 需要的 items
+function parseInventoryImportRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) return { error: '文件内容为空' };
+  const lookup = {};
+  Object.keys(INV_IMPORT_HEADERS).forEach(k => {
+    INV_IMPORT_HEADERS[k].forEach(name => { lookup[_normImportHeader(name)] = k; });
+  });
+  let headerIdx = -1;
+  let cols = null;
+  for (let r = 0; r < Math.min(rows.length, 10); r++) {
+    const row = rows[r] || [];
+    const map = {};
+    row.forEach((cell, ci) => {
+      const key = lookup[_normImportHeader(cell)];
+      if (key && map[key] === undefined) map[key] = ci;
+    });
+    if (Object.keys(map).length >= 2) { headerIdx = r; cols = map; break; }
+  }
+  if (headerIdx < 0) {
+    return { error: '未找到表头行，请使用模板或确保首行包含：物料批次、设备、包号、质量（kg）、仓库' };
+  }
+  const required = [
+    ['batch_no', '物料批次'], ['equipment', '设备'], ['package_no', '包号'],
+    ['weight', '质量（kg）'], ['factory', '仓库']
+  ];
+  const missing = required.filter(([k]) => cols[k] === undefined).map(([, name]) => name);
+  if (missing.length) return { error: '缺少必填列：' + missing.join('、') };
+
+  const items = [];
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    if (row.every(c => String(c == null ? '' : c).trim() === '')) continue;
+    const rec = { row: r + 1 };
+    Object.keys(cols).forEach(k => {
+      const v = row[cols[k]];
+      rec[k] = v == null ? '' : String(v).trim();
+    });
+    items.push(rec);
+  }
+  if (!items.length) return { error: '文件中没有可导入的数据行' };
+  if (items.length > 2000) return { error: `单次最多导入 2000 条，当前 ${items.length} 条` };
+  return { items };
+}
+
+async function readInventoryImportFile(file) {
+  const name = (file.name || '').toLowerCase();
+  const buf = await file.arrayBuffer();
+  let wb;
+  if (name.endsWith('.csv')) {
+    let text = new TextDecoder('utf-8').decode(buf);
+    if (text.includes('\ufffd')) {
+      try { text = new TextDecoder('gbk').decode(buf); } catch (e) { /* 保持 UTF-8 结果 */ }
+    }
+    wb = XLSX.read(text, { type: 'string' });
+  } else {
+    wb = XLSX.read(buf, { type: 'array' });
+  }
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  if (!ws) return { error: '文件中没有工作表' };
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, blankrows: true });
+  return parseInventoryImportRows(rows);
+}
+
+function openImportInventory() {
+  document.getElementById('import-inv-file').value = '';
+  const box = document.getElementById('import-inv-result');
+  box.style.display = 'none';
+  box.innerHTML = '';
+  document.getElementById('import-inv-overlay').classList.add('show');
+}
+
+function closeImportInventory() {
+  document.getElementById('import-inv-overlay').classList.remove('show');
+}
+
+function downloadInventoryTemplate() {
+  const sampleFactory = (_factories[0] && _factories[0].name) || '仓库1';
+  const headers = ['物料批次', '设备', '包号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
+  const rows = [['PB-A100', '11', '1', 'PB-A100-11-1', 25.5, sampleFactory, '标包', '']];
+  downloadXLSX('库存导入模板.xlsx', headers, rows);
+  showToast('模板已下载', 'success');
+}
+
+async function doImportInventory() {
+  const input = document.getElementById('import-inv-file');
+  const resultBox = document.getElementById('import-inv-result');
+  if (!input.files.length) { showToast('请选择要导入的 Excel / CSV 文件', 'error'); return; }
+  const file = input.files[0];
+  const btn = document.getElementById('import-inv-submit');
+  btn.disabled = true;
+  btn.textContent = '导入中…';
+  const showErr = (msg, errors) => {
+    resultBox.style.display = '';
+    resultBox.style.background = '#fff1f0';
+    resultBox.style.border = '1px solid #ffa39e';
+    resultBox.style.color = '#333';
+    let html = `<div style="font-weight:600;color:#cf1322;margin-bottom:6px;">${escHtml(msg)}</div>`;
+    if (errors && errors.length) {
+      html += '<div style="max-height:200px;overflow:auto;">' +
+        errors.map(e => '• ' + escHtml(e)).join('<br>') + '</div>';
+    }
+    resultBox.innerHTML = html;
+  };
+  try {
+    let parsed;
+    try {
+      parsed = await readInventoryImportFile(file);
+    } catch (e) {
+      showErr('文件解析失败：' + (e && e.message ? e.message : '格式不支持'));
+      return;
+    }
+    if (parsed.error) { showErr(parsed.error); return; }
+    const res = await api('POST', '/api/inventory/import', { filename: file.name, items: parsed.items });
+    if (res.code === 200) {
+      closeImportInventory();
+      showToast(res.msg || '导入成功', 'success');
+      await queryInventory();
+    } else {
+      showErr(res.msg || '导入失败', res.errors);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '开始导入';
+  }
 }
 
 function openInvEdit(id, batch, equipment, packageNo, weight, factory) {
