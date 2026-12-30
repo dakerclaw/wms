@@ -33,6 +33,7 @@ function showPage(id) {
   if (id === 'page-outbound-query') initObQueryPage();
   if (id === 'page-overview') loadOverview();
   if (id === 'page-inventory') initInventoryPage();
+  if (id === 'page-inventory-stats') initInventoryStatsPage();
   if (id === 'page-audit') loadAuditLogs(1);
 }
 
@@ -1042,6 +1043,86 @@ function exportInventory() {
     r.factory, r.package_type || '', r.inbound_time || ''
   ]);
   if (downloadXLSX(`库存查询_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
+}
+
+// ===================== 库存统计 =====================
+
+let lastInvStatsData = [];
+
+async function initInventoryStatsPage() {
+  await loadFactoriesCache();
+  renderFactorySelect('ist-factory');
+  document.getElementById('ist-start').value = '';
+  document.getElementById('ist-end').value = '';
+  const factorySel = document.getElementById('ist-factory');
+  if (factorySel) factorySel.value = '';
+  document.getElementById('ist-equipment').value = '';
+  lastInvStatsData = [];
+  await queryInventoryStats();
+}
+
+function _setInvStatsSummary(pkg, weight, groups) {
+  document.getElementById('ist-total-pkg').textContent = pkg;
+  document.getElementById('ist-total-weight').textContent = weight;
+  document.getElementById('ist-group-count').textContent = groups;
+}
+
+async function queryInventoryStats() {
+  const params = new URLSearchParams({
+    date_start: document.getElementById('ist-start').value.replace('T', ' '),
+    date_end: document.getElementById('ist-end').value.replace('T', ' '),
+    factory: document.getElementById('ist-factory').value,
+    equipment: document.getElementById('ist-equipment').value.trim()
+  });
+  const res = await api('GET', '/api/inventory/stats?' + params);
+  const tbody = document.getElementById('ist-tbody');
+  const countEl = document.getElementById('ist-count');
+  if (res.code !== 200) {
+    lastInvStatsData = [];
+    _setInvStatsSummary('—', '—', '—');
+    countEl.textContent = '';
+    tbody.innerHTML = `<tr><td colspan="5" class="no-data">统计失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
+    return;
+  }
+  const data = res.data || [];
+  lastInvStatsData = data;
+  _setInvStatsSummary(res.total_packages ?? 0, res.total_weight ?? 0, res.group_count ?? data.length);
+  const truncated = !!res.truncated;
+  countEl.textContent = truncated
+    ? `共 ${res.group_count ?? data.length} 组，当前显示前 ${data.length} 组（已截断，请缩小统计范围）`
+    : `共 ${res.group_count ?? data.length} 组`;
+  if (truncated) {
+    showToast(`统计结果超过 ${res.limit || 5000} 组，已截断，请缩小统计范围`, 'error', 4000);
+  }
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="no-data">暂无库存统计数据</td></tr>';
+    return;
+  }
+  tbody.innerHTML = data.map(r => `
+    <tr>
+      <td>${escHtml(r.factory)}</td>
+      <td>${escHtml(r.batch_no)}</td>
+      <td>${escHtml(r.equipment)}</td>
+      <td>${escHtml(r.pkg_count)}</td>
+      <td>${escHtml(r.total_weight)}</td>
+    </tr>
+  `).join('');
+}
+
+function clearInvStatsQuery() {
+  document.getElementById('ist-start').value = '';
+  document.getElementById('ist-end').value = '';
+  const factorySel = document.getElementById('ist-factory');
+  if (factorySel) factorySel.value = '';
+  document.getElementById('ist-equipment').value = '';
+  queryInventoryStats();
+}
+
+function exportInventoryStats() {
+  if (!lastInvStatsData.length) { showToast('暂无数据可导出，请先统计', 'error'); return; }
+  const headers = ['仓库', '物料批次', '设备', '数量（包）', '质量合计（kg）'];
+  const rows = lastInvStatsData.map(r => [r.factory, r.batch_no, r.equipment, r.pkg_count, r.total_weight]);
+  if (downloadXLSX(`库存统计_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 // ===================== 库存导入 =====================

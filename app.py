@@ -454,6 +454,29 @@ def _like(s):
     return '%' + s.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
 
 
+_DATE_BOUND_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$')
+
+
+def _parse_date_bound(s, end=False):
+    """规范化查询时间：日期补 00:00:00/23:59:59，分钟补 :00/:59；空串原样返回，格式非法返回 None。"""
+    if not s:
+        return ''
+    m = _DATE_BOUND_RE.match(s)
+    if not m:
+        return None
+    date_part, hh, mm, ss = m.groups()
+    if hh is None:
+        hh, mm, ss = ('23', '59', '59') if end else ('00', '00', '00')
+    elif ss is None:
+        ss = '59' if end else '00'
+    text = f'{date_part} {hh}:{mm}:{ss}'
+    try:
+        datetime.datetime.strptime(text, '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        return None
+    return text
+
+
 def _parse_weight(raw):
     """解析质量：必须是大于 0 的有限数字，否则返回 None。"""
     if isinstance(raw, bool):
@@ -1276,6 +1299,60 @@ def query_inventory():
     } for r in rows]
     return jsonify({'code': 200, 'data': result, 'total': total, 'truncated': truncated,
                     'limit': limit})
+
+
+@app.route('/api/inventory/stats', methods=['GET'])
+@require_login
+def inventory_stats():
+    """库存统计：当前在库物料按仓库/物料批次/设备分组统计包数与质量合计。"""
+    date_start = _parse_date_bound(request.args.get('date_start', '').strip(), end=False)
+    date_end = _parse_date_bound(request.args.get('date_end', '').strip(), end=True)
+    if date_start is None or date_end is None:
+        return jsonify({'code': 400, 'msg': '时间格式应为 YYYY-MM-DD HH:MM[:SS]'})
+    factory = request.args.get('factory', '').strip()
+    equipment = request.args.get('equipment', '').strip()
+    base_sql = '''FROM inbound_items ii JOIN inbound_orders io ON ii.order_no = io.order_no
+                  WHERE NOT EXISTS (SELECT 1 FROM outbound_items ob WHERE ob.list_no = ii.list_no)'''
+    where = ''
+    params = []
+    if date_start:
+        where += ' AND io.created_at >= ?'; params.append(date_start)
+    if date_end:
+        where += ' AND io.created_at <= ?'; params.append(date_end)
+    if factory:
+        where += ' AND io.factory = ?'; params.append(factory)
+    if equipment:
+        where += " AND ii.equipment LIKE ? ESCAPE '\\'"; params.append(_like(equipment))
+    conn = get_db()
+    try:
+        summary = conn.execute(
+            'SELECT COUNT(*) AS pkg_count, COALESCE(ROUND(SUM(ii.weight), 2), 0) AS total_weight '
+            + base_sql + where, params).fetchone()
+        group_count = conn.execute(
+            'SELECT COUNT(*) FROM (SELECT 1 ' + base_sql + where
+            + ' GROUP BY io.factory, ii.batch_no, ii.equipment)', params).fetchone()[0]
+        rows = conn.execute(
+            'SELECT io.factory, ii.batch_no, ii.equipment, COUNT(*) AS pkg_count, '
+            'ROUND(SUM(ii.weight), 2) AS total_weight '
+            + base_sql + where
+            + ' GROUP BY io.factory, ii.batch_no, ii.equipment'
+              ' ORDER BY io.factory, ii.batch_no, ii.equipment LIMIT ?',
+            params + [QUERY_MAX_ROWS + 1]).fetchall()
+        truncated = len(rows) > QUERY_MAX_ROWS
+        if truncated:
+            rows = rows[:QUERY_MAX_ROWS]
+        return jsonify({
+            'code': 200,
+            'data': [dict(r) for r in rows],
+            'total_packages': summary['pkg_count'] or 0,
+            'total_weight': summary['total_weight'] or 0,
+            'group_count': group_count,
+            'truncated': truncated,
+            'limit': QUERY_MAX_ROWS,
+        })
+    except sqlite3.Error:
+        app.logger.exception('inventory stats failed')
+        return jsonify({'code': 500, 'msg': '统计失败，请稍后重试'}), 500
 
 
 @app.route('/api/inventory/import', methods=['POST'])

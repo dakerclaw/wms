@@ -90,6 +90,13 @@ WMS（Warehouse Management System）物料管理系统用于管理仓库物料�
 - 可编辑单条库存明细（批号 / 设备 / 包号 / 重量 / 仓库）
 - 修改包号时自动同步更新清单包号，冲突时明确报错
 
+#### 📈 库存统计
+
+- 按仓库、物料批次、设备分组统计当前在库物料的质量合计与数量（包数）
+- 支持设定统计时间区间（按入库时间）、仓库、设备筛选，时间留空表示不限
+- 汇总显示库存数量、质量合计与分组数，结果支持导出 Excel（`.xlsx`）
+- 普通用户与管理员均可使用；已出库物料不计入
+
 #### 🔍 数据查询
 
 - **入库查询**：按时间范围、仓库、设备、批号组合查询
@@ -540,6 +547,12 @@ Root 方式额外生成 `/etc/wms/wms.env`（0600）存放监听地址、worker 
 
 ## 改动记录
 
+### 2026-12-30 新增库存统计模块（普通用户可用）
+
+- 新增 `GET /api/inventory/stats`：统计当前在库物料（排除已出库），按仓库、物料批次、设备分组返回数量（包）与质量合计，并返回总计数量、总质量与分组数；支持 `date_start`/`date_end`（按入库时间，日期/分钟端点补全）、`factory`、`equipment`（模糊）过滤，超限截断提示。
+- 主菜单新增「库存统计」入口（普通用户与管理员均可见）；新增统计页：时间区间、仓库、设备筛选，汇总卡片（库存数量、质量合计、分组数），结果表格与导出 Excel。
+- 新增测试 `tools/check_inventory_stats.py`，`tools/check_inventory_ui.mjs` 补充库存统计导出用例。
+
 ### 2026-12-30 移除数据清理功能
 
 - 移除管理员菜单「数据清理」入口及清理弹窗（`openCleanModal` / `previewClean` / `doClean`）。
@@ -583,7 +596,7 @@ Root 方式额外生成 `/etc/wms/wms.env`（0600）存放监听地址、worker 
 - 文档同步更新安全特性、环境变量、反代/HTTPS 说明、备份保留期限与目录结构。
 
 #### 回归验证
-- 离线自动化：`tools/test_app.py`（98 项）、`tools/review_probe.py`（16 项）、`tools/check_inventory_import.py`、`tools/check_audit_log.py`、`tools/check_inventory_filter.py`、`tools/check_inventory_ui.mjs`、`tools/test_migrate.py`（旧库副本迁移与强制改密流程）全部通过。
+- 离线自动化：`tools/test_app.py`（98 项）、`tools/review_probe.py`（16 项）、`tools/check_inventory_import.py`、`tools/check_audit_log.py`、`tools/check_inventory_filter.py`、`tools/check_inventory_stats.py`、`tools/check_inventory_ui.mjs`、`tools/test_migrate.py`（旧库副本迁移与强制改密流程）全部通过。
 
 ---
 
