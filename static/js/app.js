@@ -1051,7 +1051,6 @@ let lastInvStatsData = [];
 
 function _resetInvStatsView() {
   lastInvStatsData = [];
-  _setInvStatsSummary('—', '—', '—');
   document.getElementById('ist-count').textContent = '';
   document.getElementById('ist-tbody').innerHTML =
     '<tr><td colspan="5" class="no-data">请设置统计条件后点击「统计」按钮</td></tr>';
@@ -1068,16 +1067,10 @@ async function initInventoryStatsPage() {
   _resetInvStatsView();
 }
 
-function _setInvStatsSummary(pkg, weight, groups) {
-  document.getElementById('ist-total-pkg').textContent = pkg;
-  document.getElementById('ist-total-weight').textContent = weight;
-  document.getElementById('ist-group-count').textContent = groups;
-}
-
 async function queryInventoryStats() {
   const params = new URLSearchParams({
-    date_start: document.getElementById('ist-start').value.replace('T', ' '),
-    date_end: document.getElementById('ist-end').value.replace('T', ' '),
+    date_start: document.getElementById('ist-start').value,
+    date_end: document.getElementById('ist-end').value,
     factory: document.getElementById('ist-factory').value,
     equipment: document.getElementById('ist-equipment').value.trim()
   });
@@ -1086,14 +1079,12 @@ async function queryInventoryStats() {
   const countEl = document.getElementById('ist-count');
   if (res.code !== 200) {
     lastInvStatsData = [];
-    _setInvStatsSummary('—', '—', '—');
     countEl.textContent = '';
     tbody.innerHTML = `<tr><td colspan="5" class="no-data">统计失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
     return;
   }
   const data = res.data || [];
   lastInvStatsData = data;
-  _setInvStatsSummary(res.total_packages ?? 0, res.total_weight ?? 0, res.group_count ?? data.length);
   const truncated = !!res.truncated;
   countEl.textContent = truncated
     ? `共 ${res.group_count ?? data.length} 组，当前显示前 ${data.length} 组（已截断，请缩小统计范围）`
