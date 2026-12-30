@@ -1049,6 +1049,14 @@ function exportInventory() {
 
 let lastInvStatsData = [];
 
+function _resetInvStatsView() {
+  lastInvStatsData = [];
+  _setInvStatsSummary('—', '—', '—');
+  document.getElementById('ist-count').textContent = '';
+  document.getElementById('ist-tbody').innerHTML =
+    '<tr><td colspan="5" class="no-data">请设置统计条件后点击「统计」按钮</td></tr>';
+}
+
 async function initInventoryStatsPage() {
   await loadFactoriesCache();
   renderFactorySelect('ist-factory');
@@ -1057,8 +1065,7 @@ async function initInventoryStatsPage() {
   const factorySel = document.getElementById('ist-factory');
   if (factorySel) factorySel.value = '';
   document.getElementById('ist-equipment').value = '';
-  lastInvStatsData = [];
-  await queryInventoryStats();
+  _resetInvStatsView();
 }
 
 function _setInvStatsSummary(pkg, weight, groups) {
@@ -1115,7 +1122,7 @@ function clearInvStatsQuery() {
   const factorySel = document.getElementById('ist-factory');
   if (factorySel) factorySel.value = '';
   document.getElementById('ist-equipment').value = '';
-  queryInventoryStats();
+  _resetInvStatsView();
 }
 
 function exportInventoryStats() {
