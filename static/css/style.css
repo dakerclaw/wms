@@ -324,7 +324,11 @@ select.form-control { appearance: none; background-image: url("data:image/svg+xm
 .audit-table .audit-user { white-space: nowrap; }
 .audit-role { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; background: #f0f0f0; color: #888; }
 .audit-table .audit-target { white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.audit-table .audit-detail { min-width: 260px; max-width: 560px; white-space: pre-wrap; word-break: break-word; line-height: 1.65; color: #555; }
+.audit-table .audit-detail { min-width: 180px; max-width: 420px; white-space: pre-wrap; word-break: break-word; line-height: 1.65; color: #555; }
+.audit-table .audit-detail.is-expanded { max-width: 560px; }
+.audit-detail-text { word-break: break-word; }
+.audit-detail-toggle { border: none; background: none; padding: 0; margin-left: 4px; color: #2d6a9f; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.audit-detail-toggle:hover { text-decoration: underline; }
 .audit-table .audit-ip { white-space: nowrap; color: #888; font-size: 12px; }
 .audit-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; white-space: nowrap; background: #f0f0f0; color: #666; }
 .audit-badge-auth { background: #f0f5ff; color: #2f54eb; }

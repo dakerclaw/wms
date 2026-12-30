@@ -1624,6 +1624,37 @@ async function doDeleteBackups() {
 let _auditPage = 1;
 const _AUDIT_PAGE_SIZE = 50;
 let _auditTotal = 0;
+const AUDIT_DETAIL_PREVIEW_LEN = 20;
+
+function _auditDetailIsLong(text) {
+  return Array.from(String(text || '')).length > AUDIT_DETAIL_PREVIEW_LEN;
+}
+
+function _auditDetailPreview(text) {
+  return Array.from(String(text || ''))
+    .slice(0, AUDIT_DETAIL_PREVIEW_LEN)
+    .join('')
+    .replace(/\s+/g, ' ');
+}
+
+function toggleAuditDetail(btn) {
+  const cell = btn.closest('.audit-detail');
+  if (!cell) return;
+  const span = cell.querySelector('.audit-detail-text');
+  if (!span) return;
+  const expanded = btn.getAttribute('aria-expanded') === 'true';
+  if (expanded) {
+    span.textContent = _auditDetailPreview(span.dataset.full || '') + '…';
+    btn.textContent = '展开';
+    btn.setAttribute('aria-expanded', 'false');
+    cell.classList.remove('is-expanded');
+  } else {
+    span.textContent = span.dataset.full || '';
+    btn.textContent = '收起';
+    btn.setAttribute('aria-expanded', 'true');
+    cell.classList.add('is-expanded');
+  }
+}
 
 async function loadAuditLogs(page = 1) {
   _auditPage = Math.max(1, parseInt(page, 10) || 1);
@@ -1658,12 +1689,18 @@ async function loadAuditLogs(page = 1) {
         ? `${escHtml(r.username)}${r.role ? `<span class="audit-role">${r.role === 'admin' ? '管理员' : '普通用户'}</span>` : ''}`
         : '<span style="color:#bbb;">—</span>';
       const mod = (r.module || 'other').replace(/[^a-z_]/g, '');
+      const detailText = r.detail || '—';
+      const detailLong = _auditDetailIsLong(detailText);
+      const detailShown = detailLong ? _auditDetailPreview(detailText) + '…' : detailText;
+      const detailHtml = detailLong
+        ? `<span class="audit-detail-text" data-full="${escHtml(detailText)}">${escHtml(detailShown)}</span> <button type="button" class="audit-detail-toggle" data-action="toggle-audit-detail" aria-expanded="false">展开</button>`
+        : `<span class="audit-detail-text">${escHtml(detailShown)}</span>`;
       return `<tr>
         <td class="audit-time">${escHtml(r.ts)}</td>
         <td class="audit-user">${who}</td>
         <td><span class="audit-badge audit-badge-${mod}">${escHtml(r.action_label || r.action)}</span></td>
         <td class="audit-target">${escHtml(r.target) || '<span style="color:#bbb;">—</span>'}</td>
-        <td class="audit-detail">${escHtml(r.detail || '—')}</td>
+        <td class="audit-detail">${detailHtml}</td>
         <td class="audit-ip">${escHtml(r.ip || '—')}</td>
       </tr>`;
     }).join('');
@@ -1769,6 +1806,7 @@ function setupDelegatedClicks() {
       case 'edit-inv':         openInvEdit(Number(d.id), d.batch, d.equipment, d.pkg, Number(d.weight), d.factory); break;
       case 'edit-user':        openEditUser(Number(d.id), d.username, d.role); break;
       case 'delete-user':      deleteUser(Number(d.id), d.username); break;
+      case 'toggle-audit-detail': toggleAuditDetail(el); break;
     }
   });
 }
