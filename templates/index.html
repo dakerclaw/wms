@@ -96,11 +96,6 @@
           <h3>账号管理</h3>
           <p>新增、修改、删除系统账号（管理员）</p>
         </div>
-        <div class="menu-card" style="border:2px dashed #ff4d4f;" onclick="openCleanModal()">
-          <div class="icon">🗑️</div>
-          <h3>数据清理</h3>
-          <p>删除指定日期之前的入库出库记录</p>
-        </div>
         <div class="menu-card" style="border:2px dashed #1677ff;" onclick="openBackupModal()">
           <div class="icon">💾</div>
           <h3>数据库备份</h3>
@@ -674,7 +669,6 @@
             <option value="inventory">库存</option>
             <option value="factory">仓库</option>
             <option value="user">账号</option>
-            <option value="data">数据</option>
             <option value="backup">备份</option>
           </select>
         </div>
@@ -899,33 +893,6 @@
     <div class="modal-actions" style="display:flex;gap:12px;margin-top:20px;justify-content:flex-end;">
       <button class="btn btn-default" onclick="closeImportUsers()">取消</button>
       <button class="btn btn-primary" id="import-users-submit" onclick="doImportUsers()">开始导入</button>
-    </div>
-  </div>
-</div>
-
-<!-- 数据清理弹窗 -->
-<div class="confirm-overlay" id="clean-overlay">
-  <div class="confirm-modal" style="width:420px;">
-    <h3>🗑️ 数据清理</h3>
-    <p style="margin-top:12px;font-size:13px;color:#888;line-height:1.8;">
-      删除所选日期<strong>之前</strong>（不含当天）的所有入库和出库记录。<br>
-      此操作<strong style="color:#ff4d4f;">不可撤销</strong>，请谨慎操作。
-    </p>
-    <div class="form-group" style="margin-top:16px;">
-      <label>删除此日期之前的记录</label>
-      <input type="date" class="form-control" id="clean-date">
-    </div>
-    <!-- 预览区 -->
-    <div id="clean-preview" style="display:none;margin-top:12px;padding:12px 16px;background:#fff7e6;border:1px solid #ffd591;border-radius:6px;font-size:13px;line-height:1.8;">
-      将删除：入库单 <strong id="clean-ib-count">0</strong> 条，出库单 <strong id="clean-ob-count">0</strong> 条
-    </div>
-    <div id="clean-empty" style="display:none;margin-top:12px;padding:12px 16px;background:#f6ffed;border:1px solid #b7eb8f;border-radius:6px;font-size:13px;">
-      ✅ 该日期之前没有需要删除的记录
-    </div>
-    <div class="modal-actions" style="display:flex;gap:12px;margin-top:20px;justify-content:flex-end;">
-      <button class="btn btn-default" onclick="closeCleanModal()">取消</button>
-      <button class="btn btn-default" onclick="previewClean()">预览数量</button>
-      <button class="btn btn-danger" id="clean-confirm-btn" style="display:none;" onclick="doClean()">确认删除</button>
     </div>
   </div>
 </div>

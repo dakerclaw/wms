@@ -427,14 +427,13 @@ AUDIT_ACTIONS = {
     'user_update':    ('user',      '修改账号'),
     'user_delete':    ('user',      '删除账号'),
     'user_import':    ('user',      '导入账号'),
-    'records_delete': ('data',      '删除历史记录'),
     'backup_create':  ('backup',    '创建备份'),
     'backup_delete':  ('backup',    '删除备份'),
     'backup_cleanup': ('backup',    '自动清理旧备份'),
 }
 AUDIT_MODULES = {
     'auth': '登录', 'inbound': '入库', 'outbound': '出库', 'inventory': '库存',
-    'factory': '仓库', 'user': '账号', 'data': '数据', 'backup': '备份',
+    'factory': '仓库', 'user': '账号', 'backup': '备份',
 }
 
 
@@ -1676,65 +1675,6 @@ def query_outbound():
         rows = rows[:QUERY_MAX_ROWS]
     return jsonify({'code': 200, 'data': [dict(r) for r in rows],
                     'truncated': truncated, 'limit': QUERY_MAX_ROWS})
-
-
-# ==================== 数据清理（管理员） ====================
-
-@app.route('/api/records/preview', methods=['GET'])
-@require_admin
-def preview_delete_records():
-    before_date = request.args.get('before_date', '')
-    if not before_date:
-        return jsonify({'code': 400, 'msg': '请选择日期'})
-    conn = get_db()
-    ib = conn.execute('SELECT COUNT(*) FROM inbound_orders WHERE created_at < ?', (before_date,)).fetchone()[0]
-    ob = conn.execute('SELECT COUNT(*) FROM outbound_orders WHERE created_at < ?', (before_date,)).fetchone()[0]
-    return jsonify({'code': 200, 'inbound': ib, 'outbound': ob})
-
-
-@app.route('/api/records/delete', methods=['POST'])
-@require_admin
-def delete_records():
-    data = request.get_json(silent=True) or {}
-    before_date = str(data.get('before_date', '')).strip()
-    if not before_date:
-        return jsonify({'code': 400, 'msg': '请选择日期'})
-    conn = get_db()
-    try:
-        conn.execute('BEGIN IMMEDIATE')
-        ib = conn.execute('SELECT COUNT(*) FROM inbound_orders WHERE created_at < ?', (before_date,)).fetchone()[0]
-        ob = conn.execute('SELECT COUNT(*) FROM outbound_orders WHERE created_at < ?', (before_date,)).fetchone()[0]
-        ib_items = conn.execute('SELECT COUNT(*) FROM inbound_items WHERE order_no IN '
-                                '(SELECT order_no FROM inbound_orders WHERE created_at < ?)', (before_date,)).fetchone()[0]
-        ob_items = conn.execute('SELECT COUNT(*) FROM outbound_items WHERE order_no IN '
-                                '(SELECT order_no FROM outbound_orders WHERE created_at < ?)', (before_date,)).fetchone()[0]
-        ib_nos = [r[0] for r in conn.execute(
-            'SELECT order_no FROM inbound_orders WHERE created_at < ? ORDER BY created_at, id', (before_date,))]
-        ob_nos = [r[0] for r in conn.execute(
-            'SELECT order_no FROM outbound_orders WHERE created_at < ? ORDER BY created_at, id', (before_date,))]
-        # 先删子表（外键 ON DELETE CASCADE 下亦可省略，但显式更稳妥）
-        conn.execute('DELETE FROM inbound_items WHERE order_no IN '
-                     '(SELECT order_no FROM inbound_orders WHERE created_at < ?)', (before_date,))
-        conn.execute('DELETE FROM inbound_orders WHERE created_at < ?', (before_date,))
-        conn.execute('DELETE FROM outbound_items WHERE order_no IN '
-                     '(SELECT order_no FROM outbound_orders WHERE created_at < ?)', (before_date,))
-        conn.execute('DELETE FROM outbound_orders WHERE created_at < ?', (before_date,))
-        conn.commit()
-
-        def _no_list(nos):
-            if not nos:
-                return ''
-            return '：' + '、'.join(nos[:30]) + (f' 等共{len(nos)}单' if len(nos) > 30 else '')
-
-        audit('records_delete', before_date,
-              f'删除 {before_date} 之前的记录：入库单 {ib} 条 / {ib_items} 包{_no_list(ib_nos)}；'
-              f'出库单 {ob} 条 / {ob_items} 包{_no_list(ob_nos)}')
-        return jsonify({'code': 200, 'msg': f'删除成功：入库单 {ib} 条，出库单 {ob} 条',
-                        'inbound': ib, 'outbound': ob})
-    except sqlite3.Error:
-        conn.rollback()
-        app.logger.exception('delete records failed')
-        return jsonify({'code': 500, 'msg': '删除失败，请稍后重试'}), 500
 
 
 # ==================== 数据库备份管理（管理员） ====================
