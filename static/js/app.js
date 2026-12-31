@@ -1188,6 +1188,7 @@ function exportInventoryStats() {
 // ===================== 库存导入 =====================
 
 const INV_IMPORT_HEADERS = {
+  list_no: ['清单包号', '清单号'],
   batch_no: ['物料批次', '物料批号', '批次', '批号'],
   equipment: ['设备'],
   package_no: ['包号'],
@@ -1199,6 +1200,19 @@ const INV_IMPORT_HEADERS = {
 function _normImportHeader(s) {
   return String(s == null ? '' : s).trim().replace(/\s+/g, '')
     .replace(/\(/g, '（').replace(/\)/g, '）').toUpperCase();
+}
+
+// 从清单包号「物料批次-设备-包号」识别三项；批次可包含短横线，从右侧拆分
+function splitInventoryListNo(value) {
+  const s = String(value == null ? '' : value).trim();
+  const i = s.lastIndexOf('-');
+  const j = i > 0 ? s.lastIndexOf('-', i - 1) : -1;
+  if (i <= 0 || j <= 0 || i <= j + 1 || i >= s.length - 1) return null;
+  const batch_no = s.slice(0, j).trim();
+  const equipment = s.slice(j + 1, i).trim();
+  const package_no = s.slice(i + 1).trim();
+  if (!batch_no || !equipment || !package_no) return null;
+  return { batch_no, equipment, package_no };
 }
 
 // 把二维表（首行表头）解析为后端 /api/inventory/import 需要的 items
@@ -1220,12 +1234,15 @@ function parseInventoryImportRows(rows) {
     if (Object.keys(map).length >= 2) { headerIdx = r; cols = map; break; }
   }
   if (headerIdx < 0) {
-    return { error: '未找到表头行，请使用模板或确保首行包含：物料批次、设备、包号、质量（kg）、仓库' };
+    return { error: '未找到表头行，请使用模板或确保首行包含：清单包号、质量（kg）、仓库' };
   }
-  const required = [
-    ['batch_no', '物料批次'], ['equipment', '设备'], ['package_no', '包号'],
-    ['weight', '质量（kg）'], ['factory', '仓库']
-  ];
+  const hasListNo = cols.list_no !== undefined;
+  const required = hasListNo
+    ? [['list_no', '清单包号'], ['weight', '质量（kg）'], ['factory', '仓库']]
+    : [
+      ['batch_no', '物料批次'], ['equipment', '设备'], ['package_no', '包号'],
+      ['weight', '质量（kg）'], ['factory', '仓库']
+    ];
   const missing = required.filter(([k]) => cols[k] === undefined).map(([, name]) => name);
   if (missing.length) return { error: '缺少必填列：' + missing.join('、') };
 
@@ -1238,6 +1255,12 @@ function parseInventoryImportRows(rows) {
       const v = row[cols[k]];
       rec[k] = v == null ? '' : String(v).trim();
     });
+    if (hasListNo) {
+      const parts = splitInventoryListNo(rec.list_no);
+      rec.batch_no = parts ? parts.batch_no : '';
+      rec.equipment = parts ? parts.equipment : '';
+      rec.package_no = parts ? parts.package_no : '';
+    }
     items.push(rec);
   }
   if (!items.length) return { error: '文件中没有可导入的数据行' };
@@ -1278,9 +1301,9 @@ function closeImportInventory() {
 
 function downloadInventoryTemplate() {
   const sampleFactory = (_factories[0] && _factories[0].name) || '仓库1';
-  // 清单包号由系统按「批次-设备-包号」生成、入库时间按导入时刻记录，模板不再包含这两列以免误导
-  const headers = ['物料批次', '设备', '包号', '质量（kg）', '仓库', '包装形式'];
-  const rows = [['PB-A100', '11', '1', 25.5, sampleFactory, '标包']];
+  // 模板仅需清单包号、质量、仓库；导入时按「物料批次-设备-包号」自动补全三项
+  const headers = ['清单包号', '质量（kg）', '仓库'];
+  const rows = [['PB-A100-11-1', 25.5, sampleFactory]];
   if (downloadXLSX('库存导入模板.xlsx', headers, rows)) showToast('模板已下载', 'success');
 }
 

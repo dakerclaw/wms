@@ -510,6 +510,19 @@ def _factory_exists(conn, name):
     return conn.execute('SELECT 1 FROM factories WHERE name=?', (name,)).fetchone() is not None
 
 
+def _parse_list_no(value):
+    """从清单包号「物料批次-设备-包号」拆分出 (物料批次, 设备, 包号)，格式不符返回 None。"""
+    s = str(value or '').strip()
+    i = s.rfind('-')
+    j = s.rfind('-', 0, i) if i > 0 else -1
+    if i <= 0 or j <= 0 or i <= j + 1 or i >= len(s) - 1:
+        return None
+    batch, equipment, package_no = s[:j].strip(), s[j + 1:i].strip(), s[i + 1:].strip()
+    if not batch or not equipment or not package_no:
+        return None
+    return batch, equipment, package_no
+
+
 def _find_existing_list_nos(conn, list_nos):
     """返回 (已在入库表存在的 list_no 集合, 已在出库表存在的 list_no 集合)。"""
     inb, out = set(), set()
@@ -1425,7 +1438,7 @@ def inventory_stats_details():
 @app.route('/api/inventory/import', methods=['POST'])
 @require_login
 def import_inventory():
-    """批量导入库存：全部行校验通过后，按 仓库/设备/包装形式 分组生成入库单并原子提交。"""
+    """批量导入库存：支持由清单包号自动识别批次/设备/包号；全部行校验通过后按分组生成入库单并原子提交。"""
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
         return jsonify({'code': 400, 'msg': '请提供要导入的库存数据'})
@@ -1448,18 +1461,34 @@ def import_inventory():
         row_no = _parse_int(it.get('row', idx), default=idx)
         if row_no is None or row_no < 1 or row_no > 1000000000:
             row_no = idx
-        batch = str(it.get('batch_no', '') or '').strip()
-        equipment = str(it.get('equipment', '') or '').strip()
-        package_no = str(it.get('package_no', '') or '').strip()
         factory = str(it.get('factory', '') or '').strip()
         package_type = str(it.get('package_type', '') or '').strip() or '标包'
         msgs = []
-        if not batch:
-            msgs.append('物料批号为空')
-        if not equipment:
-            msgs.append('设备为空')
-        if not package_no:
-            msgs.append('包号为空')
+        batch = equipment = package_no = ''
+        list_no = ''
+        # 新模板以「清单包号」为准，自动拆分补全物料批次 / 设备 / 包号；无 list_no 时兼容旧格式
+        if 'list_no' in it:
+            raw_list_no = str(it.get('list_no', '') or '').strip()
+            if not raw_list_no:
+                msgs.append('清单包号为空')
+            else:
+                parts = _parse_list_no(raw_list_no)
+                if parts is None:
+                    msgs.append(f'清单包号「{raw_list_no}」格式错误（应为 物料批次-设备-包号）')
+                else:
+                    batch, equipment, package_no = parts
+                    list_no = f'{batch}-{equipment}-{package_no}'
+        else:
+            batch = str(it.get('batch_no', '') or '').strip()
+            equipment = str(it.get('equipment', '') or '').strip()
+            package_no = str(it.get('package_no', '') or '').strip()
+            if not batch:
+                msgs.append('物料批号为空')
+            if not equipment:
+                msgs.append('设备为空')
+            if not package_no:
+                msgs.append('包号为空')
+            list_no = f'{batch}-{equipment}-{package_no}'
         if not factory:
             msgs.append('仓库为空')
         elif factory not in factories:
@@ -1473,8 +1502,7 @@ def import_inventory():
         else:
             if not math.isfinite(weight) or weight <= 0:
                 msgs.append('质量须为大于 0 的数字')
-        list_no = f'{batch}-{equipment}-{package_no}'
-        if batch and equipment and package_no:
+        if list_no and batch and equipment and package_no:
             if list_no in seen:
                 msgs.append(f'清单包号 {list_no} 在文件中重复')
             else:
