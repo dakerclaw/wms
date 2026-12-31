@@ -1263,6 +1263,10 @@ def query_inbound():
 @app.route('/api/inventory', methods=['GET'])
 @require_login
 def query_inventory():
+    date_start = _parse_date_bound(request.args.get('date_start', '').strip(), end=False)
+    date_end = _parse_date_bound(request.args.get('date_end', '').strip(), end=True)
+    if date_start is None or date_end is None:
+        return jsonify({'code': 400, 'msg': '时间格式应为 YYYY-MM-DD HH:MM[:SS]'})
     factory = request.args.get('factory', '').strip()
     equipment = request.args.get('equipment', '').strip()
     list_no = request.args.get('list_no', '').strip()
@@ -1284,6 +1288,10 @@ def query_inventory():
         base_sql += " AND ii.equipment LIKE ? ESCAPE '\\'"; params.append(_like(equipment))
     if list_no:
         base_sql += " AND ii.list_no LIKE ? ESCAPE '\\'"; params.append(_like(list_no))
+    if date_start:
+        base_sql += ' AND io.created_at >= ?'; params.append(date_start)
+    if date_end:
+        base_sql += ' AND io.created_at <= ?'; params.append(date_end)
     conn = get_db()
     total = conn.execute(f'SELECT COUNT(*) FROM ({base_sql})', params).fetchone()[0]
     rows = conn.execute(base_sql + ' ORDER BY ii.id DESC LIMIT ?',
@@ -1311,6 +1319,7 @@ def inventory_stats():
         return jsonify({'code': 400, 'msg': '时间格式应为 YYYY-MM-DD HH:MM[:SS]'})
     factory = request.args.get('factory', '').strip()
     equipment = request.args.get('equipment', '').strip()
+    list_no = request.args.get('list_no', '').strip()
     base_sql = '''FROM inbound_items ii JOIN inbound_orders io ON ii.order_no = io.order_no
                   WHERE NOT EXISTS (SELECT 1 FROM outbound_items ob WHERE ob.list_no = ii.list_no)'''
     where = ''
@@ -1323,6 +1332,8 @@ def inventory_stats():
         where += ' AND io.factory = ?'; params.append(factory)
     if equipment:
         where += " AND ii.equipment LIKE ? ESCAPE '\\'"; params.append(_like(equipment))
+    if list_no:
+        where += " AND ii.list_no LIKE ? ESCAPE '\\'"; params.append(_like(list_no))
     conn = get_db()
     try:
         summary = conn.execute(
@@ -1376,6 +1387,9 @@ def inventory_stats_details():
             col = 'io.factory' if key == 'factory' else f'ii.{key}'
             where += f' AND {col} = ?'
             params.append(request.args.get(key, '').strip())
+    list_no = request.args.get('list_no', '').strip()
+    if list_no:
+        where += " AND ii.list_no LIKE ? ESCAPE '\\'"; params.append(_like(list_no))
     conn = get_db()
     try:
         summary = conn.execute(

@@ -532,110 +532,88 @@
       <button class="back-btn" onclick="showPage('page-menu')">←</button>
       <h2>库存管理</h2>
     </div>
-    <div class="inv-tabs">
-      <button class="inv-tab active" id="inv-tab-query" onclick="switchInvTab('query')">库存查询</button>
-      <button class="inv-tab" id="inv-tab-stats" onclick="switchInvTab('stats')">库存统计</button>
-    </div>
-    <div id="inv-pane-query">
-      <div class="card">
-        <div class="card-title">查询条件</div>
-        <div class="form-row">
-          <div class="form-group">
-            <label>仓库</label>
-            <select class="form-control" id="inv-factory">
-              <option value="">全部仓库</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>设备</label>
-            <input type="text" class="form-control" id="inv-equipment" inputmode="numeric" placeholder="模糊搜索">
-          </div>
-          <div class="form-group">
-            <label>清单包号</label>
-            <input type="text" class="form-control" id="inv-list-no" placeholder="模糊搜索">
-          </div>
+    <div class="card">
+      <div class="card-title">查询 / 统计条件</div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>入库开始日期</label>
+          <input type="date" class="form-control" id="ist-start">
         </div>
-        <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
-          <button class="btn btn-default" onclick="clearInvQuery()">清空</button>
-          <button class="btn btn-primary" onclick="queryInventory()">🔍 查询</button>
-          <button class="btn btn-success" onclick="exportInventory()">📥 导出Excel</button>
-          <button class="btn btn-default" onclick="openImportInventory()">📤 导入库存</button>
+        <div class="form-group">
+          <label>入库结束日期</label>
+          <input type="date" class="form-control" id="ist-end">
+        </div>
+        <div class="form-group">
+          <label>仓库</label>
+          <select class="form-control" id="ist-factory">
+            <option value="">全部仓库</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>设备</label>
+          <input type="text" class="form-control" id="ist-equipment" inputmode="numeric" placeholder="模糊搜索">
+        </div>
+        <div class="form-group">
+          <label>清单包号</label>
+          <input type="text" class="form-control" id="ist-list-no" placeholder="模糊搜索">
         </div>
       </div>
-      <div class="card">
-        <div class="card-title">库存列表 <span id="inv-count" style="font-size:13px;font-weight:normal;color:#888;"></span></div>
-        <div class="result-table-wrap">
-          <table class="result-table">
-            <thead>
-              <tr>
-                <th>物料批次</th>
-                <th>设备</th>
-                <th>包号</th>
-                <th>清单包号</th>
-                <th>质量（kg）</th>
-                <th>仓库</th>
-                <th>包装形式</th>
-                <th>入库时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="inv-tbody">
-              <tr><td colspan="9" class="no-data">请输入条件后点击查询，或直接查询全部库存</td></tr>
-            </tbody>
-          </table>
-        </div>
+      <p style="font-size:12px;color:#888;margin:4px 0 0;">
+        统计/查询当前在库物料（已出库不计入）；「统计」按仓库、物料批次、设备分组汇总质量与数量，「查询」显示在库明细（可修改、导出、导入）。日期按入库日期筛选，条件留空表示不限。
+      </p>
+      <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:12px;gap:8px;">
+        <button class="btn btn-default" onclick="clearInvStatsQuery()">清空</button>
+        <button class="btn btn-primary" onclick="queryInventoryStats()">🔍 统计</button>
+        <button class="btn btn-primary" onclick="queryInventory()">🔍 查询</button>
+        <button class="btn btn-default" onclick="openImportInventory()">📤 导入库存</button>
       </div>
     </div>
-    <div id="inv-pane-stats" style="display:none;">
-      <div class="card">
-        <div class="card-title">统计条件</div>
-        <div class="form-row">
-          <div class="form-group">
-            <label>入库开始日期</label>
-            <input type="date" class="form-control" id="ist-start">
-          </div>
-          <div class="form-group">
-            <label>入库结束日期</label>
-            <input type="date" class="form-control" id="ist-end">
-          </div>
-          <div class="form-group">
-            <label>仓库</label>
-            <select class="form-control" id="ist-factory">
-              <option value="">全部仓库</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>设备</label>
-            <input type="text" class="form-control" id="ist-equipment" inputmode="numeric" placeholder="模糊搜索">
-          </div>
-        </div>
-        <p style="font-size:12px;color:#888;margin:4px 0 0;">
-          统计当前在库物料（已出库不计入），按仓库、物料批次、设备分组汇总质量与数量；日期按入库日期筛选，留空表示不限。
-        </p>
-        <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:12px;gap:8px;">
-          <button class="btn btn-default" onclick="clearInvStatsQuery()">清空</button>
-          <button class="btn btn-primary" onclick="queryInventoryStats()">🔍 统计</button>
-          <button class="btn btn-success" onclick="exportInventoryStats()">📥 导出Excel</button>
-        </div>
+    <div class="card">
+      <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>统计结果 <span style="font-size:12px;font-weight:normal;color:#888;">（点击行查看对应明细）</span> <span id="ist-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
+        <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportInventoryStats()">📥 导出统计</button>
       </div>
-      <div class="card">
-        <div class="card-title">统计结果 <span style="font-size:12px;font-weight:normal;color:#888;">（点击行查看对应明细）</span> <span id="ist-count" style="font-size:13px;font-weight:normal;color:#888;"></span></div>
-        <div class="result-table-wrap">
-          <table class="result-table">
-            <thead>
-              <tr>
-                <th>仓库</th>
-                <th>物料批次</th>
-                <th>设备</th>
-                <th>数量（包）</th>
-                <th>质量合计（kg）</th>
-              </tr>
-            </thead>
-            <tbody id="ist-tbody">
-              <tr><td colspan="5" class="no-data">请设置统计条件后点击「统计」按钮</td></tr>
-            </tbody>
-          </table>
-        </div>
+      <div class="result-table-wrap">
+        <table class="result-table">
+          <thead>
+            <tr>
+              <th>仓库</th>
+              <th>物料批次</th>
+              <th>设备</th>
+              <th>数量（包）</th>
+              <th>质量合计（kg）</th>
+            </tr>
+          </thead>
+          <tbody id="ist-tbody">
+            <tr><td colspan="5" class="no-data">请设置条件后点击「统计」按钮</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>库存列表 <span id="inv-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
+        <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportInventory()">📥 导出Excel</button>
+      </div>
+      <div class="result-table-wrap">
+        <table class="result-table">
+          <thead>
+            <tr>
+              <th>物料批次</th>
+              <th>设备</th>
+              <th>包号</th>
+              <th>清单包号</th>
+              <th>质量（kg）</th>
+              <th>仓库</th>
+              <th>包装形式</th>
+              <th>入库时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="inv-tbody">
+            <tr><td colspan="9" class="no-data">请设置条件后点击「查询」按钮</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>

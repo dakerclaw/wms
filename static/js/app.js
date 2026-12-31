@@ -967,36 +967,35 @@ function deleteFactory(id, name) {
 
 let lastInvQueryData = [];
 
-function switchInvTab(tab) {
-  const isStats = tab === 'stats';
-  document.getElementById('inv-pane-query').style.display = isStats ? 'none' : '';
-  document.getElementById('inv-pane-stats').style.display = isStats ? '' : 'none';
-  document.getElementById('inv-tab-query').classList.toggle('active', !isStats);
-  document.getElementById('inv-tab-stats').classList.toggle('active', isStats);
+function _invFilterValues() {
+  return {
+    date_start: document.getElementById('ist-start').value,
+    date_end: document.getElementById('ist-end').value,
+    factory: document.getElementById('ist-factory').value,
+    equipment: document.getElementById('ist-equipment').value.trim(),
+    list_no: document.getElementById('ist-list-no').value.trim()
+  };
 }
 
 async function initInventoryPage() {
   await loadFactoriesCache();
-  switchInvTab('query');
-  renderFactorySelect('inv-factory');
+  renderFactorySelect('ist-factory');
   renderFactorySelect('inv-edit-factory');
-  // 清空查询条件和结果，等待用户手动查询
-  const factorySel = document.getElementById('inv-factory');
+  // 清空查询/统计条件和结果，等待用户手动统计或查询
+  document.getElementById('ist-start').value = '';
+  document.getElementById('ist-end').value = '';
+  const factorySel = document.getElementById('ist-factory');
   if (factorySel) factorySel.value = '';
-  document.getElementById('inv-equipment').value = '';
-  document.getElementById('inv-list-no').value = '';
+  document.getElementById('ist-equipment').value = '';
+  document.getElementById('ist-list-no').value = '';
   lastInvQueryData = [];
-  document.getElementById('inv-tbody').innerHTML = '<tr><td colspan="9" class="no-data">请输入查询条件后点击查询</td></tr>';
+  document.getElementById('inv-tbody').innerHTML = '<tr><td colspan="9" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
   document.getElementById('inv-count').textContent = '';
-  await initInventoryStatsView();
+  _resetInvStatsView();
 }
 
 async function queryInventory() {
-  const factoryEl = document.getElementById('inv-factory');
-  const factory = factoryEl ? factoryEl.value.trim() : '';
-  const equipment = document.getElementById('inv-equipment').value.trim();
-  const listNo = document.getElementById('inv-list-no').value.trim();
-  const params = new URLSearchParams({ factory, equipment, list_no: listNo });
+  const params = new URLSearchParams(_invFilterValues());
   const res = await api('GET', `/api/inventory?${params}`);
   const tbody = document.getElementById('inv-tbody');
   const countEl = document.getElementById('inv-count');
@@ -1036,14 +1035,6 @@ async function queryInventory() {
   `).join('');
 }
 
-function clearInvQuery() {
-  const factorySel = document.getElementById('inv-factory');
-  if (factorySel) factorySel.value = '';
-  document.getElementById('inv-equipment').value = '';
-  document.getElementById('inv-list-no').value = '';
-  queryInventory();
-}
-
 function exportInventory() {
   if (!lastInvQueryData.length) { showToast('暂无数据可导出，请先查询', 'error'); return; }
   const headers = ['物料批次', '设备', '包号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
@@ -1057,34 +1048,18 @@ function exportInventory() {
 // ===================== 库存统计 =====================
 
 let lastInvStatsData = [];
-let lastInvStatsQuery = { date_start: '', date_end: '', factory: '', equipment: '' };
+let lastInvStatsQuery = { date_start: '', date_end: '', factory: '', equipment: '', list_no: '' };
 let lastInvStatDetailData = [];
 
 function _resetInvStatsView() {
   lastInvStatsData = [];
   document.getElementById('ist-count').textContent = '';
   document.getElementById('ist-tbody').innerHTML =
-    '<tr><td colspan="5" class="no-data">请设置统计条件后点击「统计」按钮</td></tr>';
-}
-
-async function initInventoryStatsView() {
-  await loadFactoriesCache();
-  renderFactorySelect('ist-factory');
-  document.getElementById('ist-start').value = '';
-  document.getElementById('ist-end').value = '';
-  const factorySel = document.getElementById('ist-factory');
-  if (factorySel) factorySel.value = '';
-  document.getElementById('ist-equipment').value = '';
-  _resetInvStatsView();
+    '<tr><td colspan="5" class="no-data">请设置条件后点击「统计」按钮</td></tr>';
 }
 
 async function queryInventoryStats() {
-  const query = {
-    date_start: document.getElementById('ist-start').value,
-    date_end: document.getElementById('ist-end').value,
-    factory: document.getElementById('ist-factory').value,
-    equipment: document.getElementById('ist-equipment').value.trim()
-  };
+  const query = _invFilterValues();
   lastInvStatsQuery = query;
   const params = new URLSearchParams(query);
   const res = await api('GET', '/api/inventory/stats?' + params);
@@ -1128,7 +1103,8 @@ async function showInvStatDetail(index) {
     date_end: lastInvStatsQuery.date_end || '',
     factory: row.factory ?? '',
     batch_no: row.batch_no ?? '',
-    equipment: row.equipment ?? ''
+    equipment: row.equipment ?? '',
+    list_no: lastInvStatsQuery.list_no || ''
   });
   const res = await api('GET', '/api/inventory/stats/details?' + params);
   if (res.code !== 200) {
@@ -1186,6 +1162,12 @@ function clearInvStatsQuery() {
   const factorySel = document.getElementById('ist-factory');
   if (factorySel) factorySel.value = '';
   document.getElementById('ist-equipment').value = '';
+  document.getElementById('ist-list-no').value = '';
+  lastInvQueryData = [];
+  document.getElementById('inv-tbody').innerHTML =
+    '<tr><td colspan="9" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
+  document.getElementById('inv-count').textContent = '';
+  lastInvStatsQuery = { date_start: '', date_end: '', factory: '', equipment: '', list_no: '' };
   _resetInvStatsView();
 }
 
