@@ -316,7 +316,34 @@ select.form-control { appearance: none; background-image: url("data:image/svg+xm
   border-bottom: 1px solid #f0f0f0;
 }
 .result-table tr:hover td { background: #f8fbff; }
+.result-table tbody tr.inv-stat-row { cursor: pointer; }
+.result-table tbody tr.inv-stat-row:hover td { background: #eef5ff; }
 .result-table .no-data { text-align: center; color: #aaa; padding: 40px; }
+
+/* ===== 库存管理页签 ===== */
+.inv-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #dce6f5;
+}
+.inv-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 9px 20px;
+  font-size: 14px;
+  font-family: inherit;
+  color: #666;
+  cursor: pointer;
+  transition: color .2s, border-color .2s;
+}
+.inv-tab:hover { color: #2d6a9f; }
+.inv-tab.active { color: #1a3a5c; border-bottom-color: #2d6a9f; font-weight: 600; }
+@media (max-width: 600px) {
+  .inv-tab { flex: 1; padding: 9px 10px; }
+}
 
 /* ===== 审计日志 ===== */
 .audit-table td { vertical-align: top; }

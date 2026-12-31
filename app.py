@@ -1355,6 +1355,59 @@ def inventory_stats():
         return jsonify({'code': 500, 'msg': '统计失败，请稍后重试'}), 500
 
 
+@app.route('/api/inventory/stats/details', methods=['GET'])
+@require_login
+def inventory_stats_details():
+    """库存统计明细：按统计筛选条件 + 仓库/物料批次/设备精确匹配返回在库明细。"""
+    date_start = _parse_date_bound(request.args.get('date_start', '').strip(), end=False)
+    date_end = _parse_date_bound(request.args.get('date_end', '').strip(), end=True)
+    if date_start is None or date_end is None:
+        return jsonify({'code': 400, 'msg': '时间格式应为 YYYY-MM-DD HH:MM[:SS]'})
+    base_sql = '''FROM inbound_items ii JOIN inbound_orders io ON ii.order_no = io.order_no
+                  WHERE NOT EXISTS (SELECT 1 FROM outbound_items ob WHERE ob.list_no = ii.list_no)'''
+    where = ''
+    params = []
+    if date_start:
+        where += ' AND io.created_at >= ?'; params.append(date_start)
+    if date_end:
+        where += ' AND io.created_at <= ?'; params.append(date_end)
+    for key in ('factory', 'batch_no', 'equipment'):
+        if key in request.args:
+            col = 'io.factory' if key == 'factory' else f'ii.{key}'
+            where += f' AND {col} = ?'
+            params.append(request.args.get(key, '').strip())
+    conn = get_db()
+    try:
+        summary = conn.execute(
+            'SELECT COUNT(*) AS pkg_count, COALESCE(ROUND(SUM(ii.weight), 2), 0) AS total_weight '
+            + base_sql + where, params).fetchone()
+        rows = conn.execute(
+            'SELECT ii.id, ii.order_no, ii.seq, ii.batch_no, ii.equipment, '
+            'ii.package_no, ii.list_no, ii.weight, io.factory, io.package_type, '
+            'io.created_at AS inbound_time '
+            + base_sql + where + ' ORDER BY ii.id DESC LIMIT ?',
+            params + [QUERY_MAX_ROWS + 1]).fetchall()
+        truncated = len(rows) > QUERY_MAX_ROWS
+        if truncated:
+            rows = rows[:QUERY_MAX_ROWS]
+        return jsonify({
+            'code': 200,
+            'data': [{
+                'id': r['id'], 'order_no': r['order_no'], 'batch_no': r['batch_no'],
+                'equipment': r['equipment'], 'package_no': r['package_no'],
+                'list_no': r['list_no'], 'weight': r['weight'], 'factory': r['factory'],
+                'package_type': r['package_type'] or '', 'inbound_time': r['inbound_time'],
+            } for r in rows],
+            'total': summary['pkg_count'] or 0,
+            'total_weight': summary['total_weight'] or 0,
+            'truncated': truncated,
+            'limit': QUERY_MAX_ROWS,
+        })
+    except sqlite3.Error:
+        app.logger.exception('inventory stats details failed')
+        return jsonify({'code': 500, 'msg': '加载明细失败，请稍后重试'}), 500
+
+
 @app.route('/api/inventory/import', methods=['POST'])
 @require_login
 def import_inventory():

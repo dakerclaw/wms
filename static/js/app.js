@@ -33,7 +33,6 @@ function showPage(id) {
   if (id === 'page-outbound-query') initObQueryPage();
   if (id === 'page-overview') loadOverview();
   if (id === 'page-inventory') initInventoryPage();
-  if (id === 'page-inventory-stats') initInventoryStatsPage();
   if (id === 'page-audit') loadAuditLogs(1);
 }
 
@@ -964,12 +963,21 @@ function deleteFactory(id, name) {
   });
 }
 
-// ===================== 库存查询 =====================
+// ===================== 库存管理（库存查询 + 库存统计） =====================
 
 let lastInvQueryData = [];
 
+function switchInvTab(tab) {
+  const isStats = tab === 'stats';
+  document.getElementById('inv-pane-query').style.display = isStats ? 'none' : '';
+  document.getElementById('inv-pane-stats').style.display = isStats ? '' : 'none';
+  document.getElementById('inv-tab-query').classList.toggle('active', !isStats);
+  document.getElementById('inv-tab-stats').classList.toggle('active', isStats);
+}
+
 async function initInventoryPage() {
   await loadFactoriesCache();
+  switchInvTab('query');
   renderFactorySelect('inv-factory');
   renderFactorySelect('inv-edit-factory');
   // 清空查询条件和结果，等待用户手动查询
@@ -980,6 +988,7 @@ async function initInventoryPage() {
   lastInvQueryData = [];
   document.getElementById('inv-tbody').innerHTML = '<tr><td colspan="9" class="no-data">请输入查询条件后点击查询</td></tr>';
   document.getElementById('inv-count').textContent = '';
+  await initInventoryStatsView();
 }
 
 async function queryInventory() {
@@ -1048,6 +1057,8 @@ function exportInventory() {
 // ===================== 库存统计 =====================
 
 let lastInvStatsData = [];
+let lastInvStatsQuery = { date_start: '', date_end: '', factory: '', equipment: '' };
+let lastInvStatDetailData = [];
 
 function _resetInvStatsView() {
   lastInvStatsData = [];
@@ -1056,7 +1067,7 @@ function _resetInvStatsView() {
     '<tr><td colspan="5" class="no-data">请设置统计条件后点击「统计」按钮</td></tr>';
 }
 
-async function initInventoryStatsPage() {
+async function initInventoryStatsView() {
   await loadFactoriesCache();
   renderFactorySelect('ist-factory');
   document.getElementById('ist-start').value = '';
@@ -1068,12 +1079,14 @@ async function initInventoryStatsPage() {
 }
 
 async function queryInventoryStats() {
-  const params = new URLSearchParams({
+  const query = {
     date_start: document.getElementById('ist-start').value,
     date_end: document.getElementById('ist-end').value,
     factory: document.getElementById('ist-factory').value,
     equipment: document.getElementById('ist-equipment').value.trim()
-  });
+  };
+  lastInvStatsQuery = query;
+  const params = new URLSearchParams(query);
   const res = await api('GET', '/api/inventory/stats?' + params);
   const tbody = document.getElementById('ist-tbody');
   const countEl = document.getElementById('ist-count');
@@ -1096,8 +1109,8 @@ async function queryInventoryStats() {
     tbody.innerHTML = '<tr><td colspan="5" class="no-data">暂无库存统计数据</td></tr>';
     return;
   }
-  tbody.innerHTML = data.map(r => `
-    <tr>
+  tbody.innerHTML = data.map((r, i) => `
+    <tr class="inv-stat-row" data-action="view-inv-stat-detail" data-index="${i}" title="点击查看对应明细">
       <td>${escHtml(r.factory)}</td>
       <td>${escHtml(r.batch_no)}</td>
       <td>${escHtml(r.equipment)}</td>
@@ -1105,6 +1118,70 @@ async function queryInventoryStats() {
       <td>${escHtml(r.total_weight)}</td>
     </tr>
   `).join('');
+}
+
+async function showInvStatDetail(index) {
+  const row = lastInvStatsData[index];
+  if (!row) return;
+  const params = new URLSearchParams({
+    date_start: lastInvStatsQuery.date_start || '',
+    date_end: lastInvStatsQuery.date_end || '',
+    factory: row.factory ?? '',
+    batch_no: row.batch_no ?? '',
+    equipment: row.equipment ?? ''
+  });
+  const res = await api('GET', '/api/inventory/stats/details?' + params);
+  if (res.code !== 200) {
+    showToast(res.msg || '加载明细失败', 'error');
+    return;
+  }
+  const data = res.data || [];
+  lastInvStatDetailData = data;
+  const total = typeof res.total === 'number' ? res.total : data.length;
+  const truncated = !!res.truncated || total > data.length;
+  document.getElementById('ist-detail-title').textContent =
+    `仓库：${row.factory ?? ''}　物料批次：${row.batch_no ?? ''}　设备：${row.equipment ?? ''}`;
+  document.getElementById('ist-detail-total').textContent = total;
+  document.getElementById('ist-detail-weight').textContent = res.total_weight ?? row.total_weight ?? 0;
+  document.getElementById('ist-detail-tip').textContent = truncated
+    ? `（明细共 ${total} 条，仅显示前 ${data.length} 条，请缩小统计范围）`
+    : '';
+  const tbody = document.getElementById('ist-detail-tbody');
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="9" class="no-data">暂无明细数据</td></tr>';
+  } else {
+    tbody.innerHTML = data.map((item, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td>${escHtml(item.batch_no)}</td>
+        <td>${escHtml(item.equipment)}</td>
+        <td>${escHtml(item.package_no)}</td>
+        <td>${escHtml(item.list_no)}</td>
+        <td>${escHtml(item.weight)}</td>
+        <td>${escHtml(item.factory)}</td>
+        <td>${escHtml(item.package_type || '-')}</td>
+        <td>${escHtml(item.inbound_time || '')}</td>
+      </tr>
+    `).join('');
+  }
+  document.getElementById('ist-detail-overlay').classList.add('show');
+  if (truncated) {
+    showToast(`明细共 ${total} 条，仅显示前 ${data.length} 条，请缩小统计范围`, 'error', 4000);
+  }
+}
+
+function closeInvStatDetail() {
+  document.getElementById('ist-detail-overlay').classList.remove('show');
+}
+
+function exportInvStatDetail() {
+  if (!lastInvStatDetailData.length) { showToast('暂无数据可导出', 'error'); return; }
+  const headers = ['序号', '物料批次', '设备', '包号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
+  const rows = lastInvStatDetailData.map((r, i) => [
+    i + 1, r.batch_no, r.equipment, r.package_no, r.list_no, r.weight,
+    r.factory, r.package_type || '', r.inbound_time || ''
+  ]);
+  if (downloadXLSX(`库存统计明细_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 function clearInvStatsQuery() {
@@ -1816,6 +1893,7 @@ function setupDelegatedClicks() {
       case 'edit-factory':     openEditFactory(Number(d.id), d.name, Number(d.order)); break;
       case 'delete-factory':   deleteFactory(Number(d.id), d.name); break;
       case 'edit-inv':         openInvEdit(Number(d.id), d.batch, d.equipment, d.pkg, Number(d.weight), d.factory); break;
+      case 'view-inv-stat-detail': showInvStatDetail(Number(d.index)); break;
       case 'edit-user':        openEditUser(Number(d.id), d.username, d.role); break;
       case 'delete-user':      deleteUser(Number(d.id), d.username); break;
       case 'toggle-audit-detail': toggleAuditDetail(el); break;
