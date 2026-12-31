@@ -998,6 +998,7 @@ async function initInventoryPage() {
 async function queryInventory() {
   const params = new URLSearchParams(_invFilterValues());
   const res = await api('GET', `/api/inventory?${params}`);
+  document.getElementById('ist-result-card').style.display = 'none';
   document.getElementById('inv-list-card').style.display = '';
   const tbody = document.getElementById('inv-tbody');
   const countEl = document.getElementById('inv-count');
@@ -1066,6 +1067,7 @@ async function queryInventoryStats() {
   lastInvStatsQuery = query;
   const params = new URLSearchParams(query);
   const res = await api('GET', '/api/inventory/stats?' + params);
+  document.getElementById('inv-list-card').style.display = 'none';
   document.getElementById('ist-result-card').style.display = '';
   const tbody = document.getElementById('ist-tbody');
   const countEl = document.getElementById('ist-count');
