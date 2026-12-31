@@ -568,7 +568,7 @@
         <button class="btn btn-default" onclick="openImportInventory()">📤 导入库存</button>
       </div>
     </div>
-    <div class="card">
+    <div class="card" id="ist-result-card" style="display:none;">
       <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span>统计结果 <span style="font-size:12px;font-weight:normal;color:#888;">（点击行查看对应明细）</span> <span id="ist-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
         <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportInventoryStats()">📥 导出统计</button>
@@ -590,7 +590,7 @@
         </table>
       </div>
     </div>
-    <div class="card">
+    <div class="card" id="inv-list-card" style="display:none;">
       <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span>库存列表 <span id="inv-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
         <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportInventory()">📥 导出Excel</button>

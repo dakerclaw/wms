@@ -989,6 +989,7 @@ async function initInventoryPage() {
   document.getElementById('ist-equipment').value = '';
   document.getElementById('ist-list-no').value = '';
   lastInvQueryData = [];
+  document.getElementById('inv-list-card').style.display = 'none';
   document.getElementById('inv-tbody').innerHTML = '<tr><td colspan="9" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
   document.getElementById('inv-count').textContent = '';
   _resetInvStatsView();
@@ -997,6 +998,7 @@ async function initInventoryPage() {
 async function queryInventory() {
   const params = new URLSearchParams(_invFilterValues());
   const res = await api('GET', `/api/inventory?${params}`);
+  document.getElementById('inv-list-card').style.display = '';
   const tbody = document.getElementById('inv-tbody');
   const countEl = document.getElementById('inv-count');
   if (res.code !== 200) {
@@ -1053,6 +1055,7 @@ let lastInvStatDetailData = [];
 
 function _resetInvStatsView() {
   lastInvStatsData = [];
+  document.getElementById('ist-result-card').style.display = 'none';
   document.getElementById('ist-count').textContent = '';
   document.getElementById('ist-tbody').innerHTML =
     '<tr><td colspan="5" class="no-data">请设置条件后点击「统计」按钮</td></tr>';
@@ -1063,6 +1066,7 @@ async function queryInventoryStats() {
   lastInvStatsQuery = query;
   const params = new URLSearchParams(query);
   const res = await api('GET', '/api/inventory/stats?' + params);
+  document.getElementById('ist-result-card').style.display = '';
   const tbody = document.getElementById('ist-tbody');
   const countEl = document.getElementById('ist-count');
   if (res.code !== 200) {
@@ -1164,6 +1168,7 @@ function clearInvStatsQuery() {
   document.getElementById('ist-equipment').value = '';
   document.getElementById('ist-list-no').value = '';
   lastInvQueryData = [];
+  document.getElementById('inv-list-card').style.display = 'none';
   document.getElementById('inv-tbody').innerHTML =
     '<tr><td colspan="9" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
   document.getElementById('inv-count').textContent = '';
