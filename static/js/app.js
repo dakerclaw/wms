@@ -1148,14 +1148,11 @@ async function showInvStatDetail(index) {
     : '';
   const tbody = document.getElementById('ist-detail-tbody');
   if (!data.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="no-data">暂无明细数据</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="no-data">暂无明细数据</td></tr>';
   } else {
     tbody.innerHTML = data.map((item, i) => `
       <tr>
         <td>${i + 1}</td>
-        <td>${escHtml(item.batch_no)}</td>
-        <td>${escHtml(item.equipment)}</td>
-        <td>${escHtml(item.package_no)}</td>
         <td>${escHtml(item.list_no)}</td>
         <td>${escHtml(item.weight)}</td>
         <td>${escHtml(item.factory)}</td>
@@ -1176,10 +1173,9 @@ function closeInvStatDetail() {
 
 function exportInvStatDetail() {
   if (!lastInvStatDetailData.length) { showToast('暂无数据可导出', 'error'); return; }
-  const headers = ['序号', '物料批次', '设备', '包号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
+  const headers = ['序号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
   const rows = lastInvStatDetailData.map((r, i) => [
-    i + 1, r.batch_no, r.equipment, r.package_no, r.list_no, r.weight,
-    r.factory, r.package_type || '', r.inbound_time || ''
+    i + 1, r.list_no, r.weight, r.factory, r.package_type || '', r.inbound_time || ''
   ]);
   if (downloadXLSX(`库存统计明细_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
