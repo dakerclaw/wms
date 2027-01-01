@@ -1230,37 +1230,43 @@ def create_inbound():
         return jsonify({'code': 500, 'msg': '入库失败，请稍后重试'}), 500
 
 
-@app.route('/api/inbound/query', methods=['GET'])
-@require_login
-def query_inbound():
-    date_start = request.args.get('date_start', '').strip()
-    date_end = request.args.get('date_end', '').strip()
-    factory = request.args.get('factory', '').strip()
-    equipment = request.args.get('equipment', '').strip()
-    batch_no = request.args.get('batch_no', '').strip()
-    sql = '''SELECT o.order_no, o.factory, o.equipment, o.package_type, o.operator, o.created_at,
-                    i.seq, i.batch_no, i.equipment as item_line, i.package_no, i.list_no, i.weight
-             FROM inbound_orders o JOIN inbound_items i ON o.order_no = i.order_no
-             WHERE 1=1'''
+def _inbound_filters(args):
+    """构造入库查询/汇总共用的过滤条件（表别名固定为 o=inbound_orders, i=inbound_items）。"""
+    where = ''
     params = []
+    date_start = args.get('date_start', '').strip()
+    date_end = args.get('date_end', '').strip()
+    factory = args.get('factory', '').strip()
+    equipment = args.get('equipment', '').strip()
+    batch_no = args.get('batch_no', '').strip()
     if date_start:
         if len(date_start) == 10 and date_start[4] == '-':
             date_start += ' 00:00:00'
-        sql += ' AND o.created_at >= ?'; params.append(date_start)
+        where += ' AND o.created_at >= ?'; params.append(date_start)
     if date_end:
         # datetime-local 只到分钟（YYYY-MM-DD HH:MM），补齐 :59 避免漏掉结束分钟内的记录
         if len(date_end) == 10 and date_end[4] == '-':
             date_end += ' 23:59:59'
         elif len(date_end) == 16:
             date_end += ':59'
-        sql += ' AND o.created_at <= ?'; params.append(date_end)
+        where += ' AND o.created_at <= ?'; params.append(date_end)
     if factory:
-        sql += ' AND o.factory = ?'; params.append(factory)
+        where += ' AND o.factory = ?'; params.append(factory)
     if equipment:
-        sql += " AND o.equipment LIKE ? ESCAPE '\\'"; params.append(_like(equipment))
+        where += " AND o.equipment LIKE ? ESCAPE '\\'"; params.append(_like(equipment))
     if batch_no:
-        sql += " AND i.batch_no LIKE ? ESCAPE '\\'"; params.append(_like(batch_no))
-    sql += ' ORDER BY o.created_at DESC, i.seq LIMIT ?'
+        where += " AND i.batch_no LIKE ? ESCAPE '\\'"; params.append(_like(batch_no))
+    return where, params
+
+
+@app.route('/api/inbound/query', methods=['GET'])
+@require_login
+def query_inbound():
+    where, params = _inbound_filters(request.args)
+    sql = '''SELECT o.order_no, o.factory, o.equipment, o.package_type, o.operator, o.created_at,
+                    i.seq, i.batch_no, i.equipment as item_line, i.package_no, i.list_no, i.weight
+             FROM inbound_orders o JOIN inbound_items i ON o.order_no = i.order_no
+             WHERE 1=1''' + where + ' ORDER BY o.created_at DESC, i.seq LIMIT ?'
     params.append(QUERY_MAX_ROWS + 1)
     conn = get_db()
     rows = conn.execute(sql, params).fetchall()
@@ -1269,6 +1275,96 @@ def query_inbound():
         rows = rows[:QUERY_MAX_ROWS]
     return jsonify({'code': 200, 'data': [dict(r) for r in rows],
                     'truncated': truncated, 'limit': QUERY_MAX_ROWS})
+
+
+@app.route('/api/inbound/summary', methods=['GET'])
+@require_login
+def inbound_summary():
+    """入库汇总：按仓库/物料批次/设备分组统计匹配入库记录的包数与质量合计。"""
+    where, params = _inbound_filters(request.args)
+    base_sql = ('FROM inbound_orders o JOIN inbound_items i ON o.order_no = i.order_no '
+                'WHERE 1=1' + where)
+    conn = get_db()
+    try:
+        summary = conn.execute(
+            'SELECT COUNT(*) AS pkg_count, COALESCE(ROUND(SUM(i.weight), 2), 0) AS total_weight '
+            + base_sql, params).fetchone()
+        group_count = conn.execute(
+            'SELECT COUNT(*) FROM (SELECT 1 ' + base_sql
+            + ' GROUP BY o.factory, i.batch_no, o.equipment)', params).fetchone()[0]
+        rows = conn.execute(
+            'SELECT o.factory, i.batch_no, o.equipment, COUNT(*) AS pkg_count, '
+            'COALESCE(ROUND(SUM(i.weight), 2), 0) AS total_weight '
+            + base_sql
+            + ' GROUP BY o.factory, i.batch_no, o.equipment '
+              'ORDER BY o.factory, i.batch_no, o.equipment LIMIT ?',
+            params + [QUERY_MAX_ROWS + 1]).fetchall()
+        truncated = len(rows) > QUERY_MAX_ROWS
+        if truncated:
+            rows = rows[:QUERY_MAX_ROWS]
+        return jsonify({
+            'code': 200,
+            'data': [dict(r) for r in rows],
+            'total_packages': summary['pkg_count'] or 0,
+            'total_weight': summary['total_weight'] or 0,
+            'group_count': group_count,
+            'truncated': truncated,
+            'limit': QUERY_MAX_ROWS,
+        })
+    except sqlite3.Error:
+        app.logger.exception('inbound summary failed')
+        return jsonify({'code': 500, 'msg': '汇总失败，请稍后重试'}), 500
+
+
+@app.route('/api/inbound/summary/details', methods=['GET'])
+@require_login
+def inbound_summary_details():
+    """入库汇总明细：按汇总筛选条件 + 仓库/物料批次/设备精确匹配返回入库明细。"""
+    where = ''
+    params = []
+    date_start = request.args.get('date_start', '').strip()
+    date_end = request.args.get('date_end', '').strip()
+    if date_start:
+        if len(date_start) == 10 and date_start[4] == '-':
+            date_start += ' 00:00:00'
+        where += ' AND o.created_at >= ?'; params.append(date_start)
+    if date_end:
+        if len(date_end) == 10 and date_end[4] == '-':
+            date_end += ' 23:59:59'
+        elif len(date_end) == 16:
+            date_end += ':59'
+        where += ' AND o.created_at <= ?'; params.append(date_end)
+    for key, col in (('factory', 'o.factory'), ('equipment', 'o.equipment'),
+                     ('batch_no', 'i.batch_no')):
+        if key in request.args:
+            where += f' AND {col} = ?'
+            params.append(request.args.get(key, '').strip())
+    base_sql = ('FROM inbound_orders o JOIN inbound_items i ON o.order_no = i.order_no '
+                'WHERE 1=1' + where)
+    conn = get_db()
+    try:
+        summary = conn.execute(
+            'SELECT COUNT(*) AS pkg_count, COALESCE(ROUND(SUM(i.weight), 2), 0) AS total_weight '
+            + base_sql, params).fetchone()
+        rows = conn.execute(
+            'SELECT o.order_no, o.factory, o.package_type, o.created_at AS inbound_time, '
+            'i.seq, i.batch_no, i.equipment, i.package_no, i.list_no, i.weight '
+            + base_sql + ' ORDER BY o.created_at DESC, i.seq LIMIT ?',
+            params + [QUERY_MAX_ROWS + 1]).fetchall()
+        truncated = len(rows) > QUERY_MAX_ROWS
+        if truncated:
+            rows = rows[:QUERY_MAX_ROWS]
+        return jsonify({
+            'code': 200,
+            'data': [dict(r) for r in rows],
+            'total': summary['pkg_count'] or 0,
+            'total_weight': summary['total_weight'] or 0,
+            'truncated': truncated,
+            'limit': QUERY_MAX_ROWS,
+        })
+    except sqlite3.Error:
+        app.logger.exception('inbound summary details failed')
+        return jsonify({'code': 500, 'msg': '加载明细失败，请稍后重试'}), 500
 
 
 # ==================== 库存查询与修改 ====================
@@ -1811,34 +1907,42 @@ def create_outbound():
         return jsonify({'code': 500, 'msg': '出库失败，请稍后重试'}), 500
 
 
-@app.route('/api/outbound/query', methods=['GET'])
-@require_login
-def query_outbound():
-    date = request.args.get('date', '').strip()
-    factory = request.args.get('factory', '').strip()
-    trip = request.args.get('trip', '').strip()
-    batch_no = request.args.get('batch_no', '').strip()
-    sql = '''SELECT o.order_no, o.factory, o.trip, o.operator, o.created_at,
-                    i.seq, i.batch_no, i.equipment, i.package_no, i.list_no, i.weight
-             FROM outbound_orders o JOIN outbound_items i ON o.order_no = i.order_no
-             WHERE 1=1'''
+def _outbound_filters(args):
+    """构造出库查询/汇总共用的过滤条件；日期非法时返回错误文本。"""
+    where = ''
     params = []
+    date = args.get('date', '').strip()
+    factory = args.get('factory', '').strip()
+    trip = args.get('trip', '').strip()
+    batch_no = args.get('batch_no', '').strip()
     if date:
         try:
             d0 = datetime.datetime.strptime(date, '%Y-%m-%d')
         except ValueError:
-            return jsonify({'code': 400, 'msg': '日期格式应为 YYYY-MM-DD'})
+            return None, None, '日期格式应为 YYYY-MM-DD'
         d1 = d0 + datetime.timedelta(days=1)
         # 用范围条件替换 date(created_at)=?，可命中 idx_ob_orders_created 索引
-        sql += ' AND o.created_at >= ? AND o.created_at < ?'
+        where += ' AND o.created_at >= ? AND o.created_at < ?'
         params.extend([d0.strftime('%Y-%m-%d 00:00:00'), d1.strftime('%Y-%m-%d 00:00:00')])
     if factory:
-        sql += ' AND o.factory = ?'; params.append(factory)
+        where += ' AND o.factory = ?'; params.append(factory)
     if trip:
-        sql += " AND o.trip LIKE ? ESCAPE '\\'"; params.append(_like(trip))
+        where += " AND o.trip LIKE ? ESCAPE '\\'"; params.append(_like(trip))
     if batch_no:
-        sql += " AND i.batch_no LIKE ? ESCAPE '\\'"; params.append(_like(batch_no))
-    sql += ' ORDER BY o.created_at DESC, i.seq LIMIT ?'
+        where += " AND i.batch_no LIKE ? ESCAPE '\\'"; params.append(_like(batch_no))
+    return where, params, None
+
+
+@app.route('/api/outbound/query', methods=['GET'])
+@require_login
+def query_outbound():
+    where, params, err = _outbound_filters(request.args)
+    if err:
+        return jsonify({'code': 400, 'msg': err})
+    sql = '''SELECT o.order_no, o.factory, o.trip, o.operator, o.created_at,
+                    i.seq, i.batch_no, i.equipment, i.package_no, i.list_no, i.weight
+             FROM outbound_orders o JOIN outbound_items i ON o.order_no = i.order_no
+             WHERE 1=1''' + where + ' ORDER BY o.created_at DESC, i.seq LIMIT ?'
     params.append(QUERY_MAX_ROWS + 1)
     conn = get_db()
     rows = conn.execute(sql, params).fetchall()
@@ -1847,6 +1951,95 @@ def query_outbound():
         rows = rows[:QUERY_MAX_ROWS]
     return jsonify({'code': 200, 'data': [dict(r) for r in rows],
                     'truncated': truncated, 'limit': QUERY_MAX_ROWS})
+
+
+@app.route('/api/outbound/summary', methods=['GET'])
+@require_login
+def outbound_summary():
+    """出库汇总：按仓库/车次/物料批次分组统计匹配出库记录的包数与质量合计。"""
+    where, params, err = _outbound_filters(request.args)
+    if err:
+        return jsonify({'code': 400, 'msg': err})
+    base_sql = ('FROM outbound_orders o JOIN outbound_items i ON o.order_no = i.order_no '
+                'WHERE 1=1' + where)
+    conn = get_db()
+    try:
+        summary = conn.execute(
+            'SELECT COUNT(*) AS pkg_count, COALESCE(ROUND(SUM(i.weight), 2), 0) AS total_weight '
+            + base_sql, params).fetchone()
+        group_count = conn.execute(
+            'SELECT COUNT(*) FROM (SELECT 1 ' + base_sql
+            + ' GROUP BY o.factory, o.trip, i.batch_no)', params).fetchone()[0]
+        rows = conn.execute(
+            'SELECT o.factory, o.trip, i.batch_no, COUNT(*) AS pkg_count, '
+            'COALESCE(ROUND(SUM(i.weight), 2), 0) AS total_weight '
+            + base_sql
+            + ' GROUP BY o.factory, o.trip, i.batch_no '
+              'ORDER BY o.factory, o.trip, i.batch_no LIMIT ?',
+            params + [QUERY_MAX_ROWS + 1]).fetchall()
+        truncated = len(rows) > QUERY_MAX_ROWS
+        if truncated:
+            rows = rows[:QUERY_MAX_ROWS]
+        return jsonify({
+            'code': 200,
+            'data': [dict(r) for r in rows],
+            'total_packages': summary['pkg_count'] or 0,
+            'total_weight': summary['total_weight'] or 0,
+            'group_count': group_count,
+            'truncated': truncated,
+            'limit': QUERY_MAX_ROWS,
+        })
+    except sqlite3.Error:
+        app.logger.exception('outbound summary failed')
+        return jsonify({'code': 500, 'msg': '汇总失败，请稍后重试'}), 500
+
+
+@app.route('/api/outbound/summary/details', methods=['GET'])
+@require_login
+def outbound_summary_details():
+    """出库汇总明细：按汇总筛选条件 + 仓库/车次/物料批次精确匹配返回出库明细。"""
+    where = ''
+    params = []
+    date = request.args.get('date', '').strip()
+    if date:
+        try:
+            d0 = datetime.datetime.strptime(date, '%Y-%m-%d')
+        except ValueError:
+            return jsonify({'code': 400, 'msg': '日期格式应为 YYYY-MM-DD'})
+        d1 = d0 + datetime.timedelta(days=1)
+        where += ' AND o.created_at >= ? AND o.created_at < ?'
+        params.extend([d0.strftime('%Y-%m-%d 00:00:00'), d1.strftime('%Y-%m-%d 00:00:00')])
+    for key, col in (('factory', 'o.factory'), ('trip', 'o.trip'),
+                     ('batch_no', 'i.batch_no')):
+        if key in request.args:
+            where += f' AND {col} = ?'
+            params.append(request.args.get(key, '').strip())
+    base_sql = ('FROM outbound_orders o JOIN outbound_items i ON o.order_no = i.order_no '
+                'WHERE 1=1' + where)
+    conn = get_db()
+    try:
+        summary = conn.execute(
+            'SELECT COUNT(*) AS pkg_count, COALESCE(ROUND(SUM(i.weight), 2), 0) AS total_weight '
+            + base_sql, params).fetchone()
+        rows = conn.execute(
+            'SELECT o.order_no, o.factory, o.trip, o.operator, o.created_at AS outbound_time, '
+            'i.seq, i.batch_no, i.equipment, i.package_no, i.list_no, i.weight '
+            + base_sql + ' ORDER BY o.created_at DESC, i.seq LIMIT ?',
+            params + [QUERY_MAX_ROWS + 1]).fetchall()
+        truncated = len(rows) > QUERY_MAX_ROWS
+        if truncated:
+            rows = rows[:QUERY_MAX_ROWS]
+        return jsonify({
+            'code': 200,
+            'data': [dict(r) for r in rows],
+            'total': summary['pkg_count'] or 0,
+            'total_weight': summary['total_weight'] or 0,
+            'truncated': truncated,
+            'limit': QUERY_MAX_ROWS,
+        })
+    except sqlite3.Error:
+        app.logger.exception('outbound summary details failed')
+        return jsonify({'code': 500, 'msg': '加载明细失败，请稍后重试'}), 500
 
 
 # ==================== 数据库备份管理（管理员） ====================

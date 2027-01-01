@@ -500,6 +500,35 @@ async function submitInbound() {
 
 // ===================== 入库查询 =====================
 let lastIbQueryData = [];
+let lastIbSummaryData = [];
+let lastIbSummaryQuery = { date_start: '', date_end: '', factory: '', equipment: '', batch_no: '' };
+let lastIbSummaryDetailData = [];
+
+function _ibFilterValues() {
+  return {
+    date_start: document.getElementById('iq-start').value.replace('T', ' '),
+    date_end: document.getElementById('iq-end').value.replace('T', ' '),
+    factory: document.getElementById('iq-factory').value,
+    equipment: document.getElementById('iq-line').value.trim(),
+    batch_no: document.getElementById('iq-batch').value.trim()
+  };
+}
+
+function _resetIbSummaryView() {
+  lastIbSummaryData = [];
+  document.getElementById('iq-summary-card').style.display = 'none';
+  document.getElementById('iq-summary-count').textContent = '';
+  document.getElementById('iq-summary-tbody').innerHTML =
+    '<tr><td colspan="5" class="no-data">请设置条件后点击「汇总」按钮</td></tr>';
+}
+
+function _resetIbListView() {
+  lastIbQueryData = [];
+  document.getElementById('iq-list-card').style.display = 'none';
+  document.getElementById('iq-count').textContent = '';
+  document.getElementById('iq-tbody').innerHTML =
+    '<tr><td colspan="8" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
+}
 
 async function initIbQueryPage() {
   // 默认：昨日8:00 ~ 今日8:00
@@ -519,33 +548,52 @@ async function initIbQueryPage() {
   document.getElementById('iq-end').value = fmt(today);
   await loadFactoriesCache();
   renderFactorySelect('iq-factory');
+  lastIbSummaryQuery = { date_start: '', date_end: '', factory: '', equipment: '', batch_no: '' };
+  _resetIbSummaryView();
+  _resetIbListView();
+}
+
+function clearIbQuery() {
+  document.getElementById('iq-start').value = '';
+  document.getElementById('iq-end').value = '';
+  const factorySel = document.getElementById('iq-factory');
+  if (factorySel) factorySel.value = '';
+  document.getElementById('iq-line').value = '';
+  document.getElementById('iq-batch').value = '';
+  lastIbSummaryQuery = { date_start: '', date_end: '', factory: '', equipment: '', batch_no: '' };
+  _resetIbSummaryView();
+  _resetIbListView();
 }
 
 async function queryInbound() {
-  const params = new URLSearchParams({
-    date_start: document.getElementById('iq-start').value.replace('T', ' '),
-    date_end: document.getElementById('iq-end').value.replace('T', ' '),
-    factory: document.getElementById('iq-factory').value,
-    equipment: document.getElementById('iq-line').value,
-    batch_no: document.getElementById('iq-batch').value
-  });
+  const params = new URLSearchParams(_ibFilterValues());
   const res = await api('GET', '/api/inbound/query?' + params);
+  document.getElementById('iq-summary-card').style.display = 'none';
+  document.getElementById('iq-list-card').style.display = '';
   const tbody = document.getElementById('iq-tbody');
-  if (res.code !== 200 || !res.data.length) {
+  const countEl = document.getElementById('iq-count');
+  if (res.code !== 200) {
+    lastIbQueryData = [];
+    countEl.textContent = '';
+    tbody.innerHTML = `<tr><td colspan="8" class="no-data">查询失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
+    return;
+  }
+  const data = res.data || [];
+  if (!data.length) {
     tbody.innerHTML = '<tr><td colspan="8" class="no-data">暂无数据</td></tr>';
-    document.getElementById('iq-count').textContent = '';
+    countEl.textContent = '';
     lastIbQueryData = [];
     return;
   }
-  lastIbQueryData = res.data;
+  lastIbQueryData = data;
   if (res.truncated) {
-    document.getElementById('iq-count').textContent =
-      `已显示前 ${res.data.length} 条（结果超过上限 ${res.limit || 5000} 条，已截断，请缩小查询范围）`;
+    countEl.textContent =
+      `已显示前 ${data.length} 条（结果超过上限 ${res.limit || 5000} 条，已截断，请缩小查询范围）`;
     showToast(`查询结果超过 ${res.limit || 5000} 条，已截断，请缩小查询范围`, 'error', 4000);
   } else {
-    document.getElementById('iq-count').textContent = `共 ${res.data.length} 条`;
+    countEl.textContent = `共 ${data.length} 条`;
   }
-  tbody.innerHTML = res.data.map(r => `
+  tbody.innerHTML = data.map(r => `
     <tr>
       <td class="pc-only">${escHtml(r.order_no)}</td>
       <td class="pc-only">${escHtml(r.created_at)}</td>
@@ -564,6 +612,113 @@ function exportInbound() {
   const headers = ['入库单号', '入库时间', '仓库', '设备', '序号', '清单包号', '重量(kg)', '操作员'];
   const rows = lastIbQueryData.map(r => [r.order_no, r.created_at, r.factory, r.equipment, r.seq, r.list_no, r.weight, r.operator]);
   if (downloadXLSX(`入库查询_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
+}
+
+async function summaryInbound() {
+  const query = _ibFilterValues();
+  lastIbSummaryQuery = query;
+  const res = await api('GET', '/api/inbound/summary?' + new URLSearchParams(query));
+  document.getElementById('iq-list-card').style.display = 'none';
+  document.getElementById('iq-summary-card').style.display = '';
+  const tbody = document.getElementById('iq-summary-tbody');
+  const countEl = document.getElementById('iq-summary-count');
+  if (res.code !== 200) {
+    lastIbSummaryData = [];
+    countEl.textContent = '';
+    tbody.innerHTML = `<tr><td colspan="5" class="no-data">汇总失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
+    return;
+  }
+  const data = res.data || [];
+  lastIbSummaryData = data;
+  const truncated = !!res.truncated;
+  const groups = res.group_count ?? data.length;
+  const totalText = `合计 ${res.total_packages ?? 0} 包 / ${res.total_weight ?? 0} kg`;
+  countEl.textContent = truncated
+    ? `共 ${groups} 组，${totalText}，当前显示前 ${data.length} 组（已截断，请缩小汇总范围）`
+    : `共 ${groups} 组，${totalText}`;
+  if (truncated) {
+    showToast(`汇总结果超过 ${res.limit || 5000} 组，已截断，请缩小汇总范围`, 'error', 4000);
+  }
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="no-data">暂无入库汇总数据</td></tr>';
+    return;
+  }
+  tbody.innerHTML = data.map((r, i) => `
+    <tr class="inv-stat-row" data-action="view-iq-summary-detail" data-index="${i}" title="点击查看对应明细">
+      <td>${escHtml(r.factory)}</td>
+      <td>${escHtml(r.batch_no)}</td>
+      <td>${escHtml(r.equipment)}</td>
+      <td>${escHtml(r.pkg_count)}</td>
+      <td>${escHtml(r.total_weight)}</td>
+    </tr>
+  `).join('');
+}
+
+function exportInboundSummary() {
+  if (!lastIbSummaryData.length) { showToast('暂无数据可导出，请先汇总', 'error'); return; }
+  const headers = ['仓库', '物料批次', '设备', '数量（包）', '质量合计（kg）'];
+  const rows = lastIbSummaryData.map(r => [r.factory, r.batch_no, r.equipment, r.pkg_count, r.total_weight]);
+  if (downloadXLSX(`入库汇总_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
+}
+
+async function showIbSummaryDetail(index) {
+  const row = lastIbSummaryData[index];
+  if (!row) return;
+  const params = new URLSearchParams({
+    date_start: lastIbSummaryQuery.date_start || '',
+    date_end: lastIbSummaryQuery.date_end || '',
+    factory: row.factory ?? '',
+    batch_no: row.batch_no ?? '',
+    equipment: row.equipment ?? ''
+  });
+  const res = await api('GET', '/api/inbound/summary/details?' + params);
+  if (res.code !== 200) {
+    showToast(res.msg || '加载明细失败', 'error');
+    return;
+  }
+  const data = res.data || [];
+  lastIbSummaryDetailData = data;
+  const total = typeof res.total === 'number' ? res.total : data.length;
+  const truncated = !!res.truncated || total > data.length;
+  document.getElementById('iq-summary-detail-title').textContent =
+    `仓库：${row.factory ?? ''}　物料批次：${row.batch_no ?? ''}　设备：${row.equipment ?? ''}`;
+  document.getElementById('iq-summary-detail-total').textContent = total;
+  document.getElementById('iq-summary-detail-weight').textContent = res.total_weight ?? row.total_weight ?? 0;
+  document.getElementById('iq-summary-detail-tip').textContent = truncated
+    ? `（明细共 ${total} 条，仅显示前 ${data.length} 条，请缩小汇总范围）`
+    : '';
+  const tbody = document.getElementById('iq-summary-detail-tbody');
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="no-data">暂无明细数据</td></tr>';
+  } else {
+    tbody.innerHTML = data.map((item, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td>${escHtml(item.list_no)}</td>
+        <td>${escHtml(item.weight)}</td>
+        <td>${escHtml(item.factory)}</td>
+        <td>${escHtml(item.package_type || '-')}</td>
+        <td>${escHtml(item.inbound_time || '')}</td>
+      </tr>
+    `).join('');
+  }
+  document.getElementById('iq-summary-detail-overlay').classList.add('show');
+  if (truncated) {
+    showToast(`明细共 ${total} 条，仅显示前 ${data.length} 条，请缩小汇总范围`, 'error', 4000);
+  }
+}
+
+function closeInboundSummaryDetail() {
+  document.getElementById('iq-summary-detail-overlay').classList.remove('show');
+}
+
+function exportInboundSummaryDetail() {
+  if (!lastIbSummaryDetailData.length) { showToast('暂无数据可导出', 'error'); return; }
+  const headers = ['序号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
+  const rows = lastIbSummaryDetailData.map((r, i) => [
+    i + 1, r.list_no, r.weight, r.factory, r.package_type || '', r.inbound_time || ''
+  ]);
+  if (downloadXLSX(`入库汇总明细_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 // ===================== 出库 =====================
@@ -745,6 +900,35 @@ async function doSubmitOutbound(alreadyLocked = false) {
 // ===================== 出库查询 =====================
 let lastObQueryData = [];
 let lastObOrderMap = {};  // order_no -> { order info + items[] }
+let lastObSummaryData = [];
+let lastObSummaryQuery = { date: '', factory: '', trip: '', batch_no: '' };
+let lastObSummaryDetailData = [];
+
+function _obQueryFilterValues() {
+  return {
+    date: document.getElementById('oq-date').value,
+    factory: document.getElementById('oq-factory').value,
+    trip: document.getElementById('oq-trip').value.trim(),
+    batch_no: document.getElementById('oq-batch').value.trim()
+  };
+}
+
+function _resetOqSummaryView() {
+  lastObSummaryData = [];
+  document.getElementById('oq-summary-card').style.display = 'none';
+  document.getElementById('oq-summary-count').textContent = '';
+  document.getElementById('oq-summary-tbody').innerHTML =
+    '<tr><td colspan="5" class="no-data">请设置条件后点击「汇总」按钮</td></tr>';
+}
+
+function _resetOqListView() {
+  lastObQueryData = [];
+  lastObOrderMap = {};
+  document.getElementById('oq-list-card').style.display = 'none';
+  document.getElementById('oq-count').textContent = '';
+  document.getElementById('oq-tbody').innerHTML =
+    '<tr><td colspan="8" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
+}
 
 async function initObQueryPage() {
   const el = document.getElementById('oq-date');
@@ -757,18 +941,36 @@ async function initObQueryPage() {
   }
   await loadFactoriesCache();
   renderFactorySelect('oq-factory');
+  lastObSummaryQuery = { date: '', factory: '', trip: '', batch_no: '' };
+  _resetOqSummaryView();
+  _resetOqListView();
+}
+
+function clearObQuery() {
+  document.getElementById('oq-date').value = '';
+  const factorySel = document.getElementById('oq-factory');
+  if (factorySel) factorySel.value = '';
+  document.getElementById('oq-trip').value = '';
+  document.getElementById('oq-batch').value = '';
+  lastObSummaryQuery = { date: '', factory: '', trip: '', batch_no: '' };
+  _resetOqSummaryView();
+  _resetOqListView();
 }
 
 async function queryOutbound() {
-  const params = new URLSearchParams({
-    date: document.getElementById('oq-date').value,
-    factory: document.getElementById('oq-factory').value,
-    trip: document.getElementById('oq-trip').value,
-    batch_no: document.getElementById('oq-batch').value
-  });
+  const params = new URLSearchParams(_obQueryFilterValues());
   const res = await api('GET', '/api/outbound/query?' + params);
+  document.getElementById('oq-summary-card').style.display = 'none';
+  document.getElementById('oq-list-card').style.display = '';
   const tbody = document.getElementById('oq-tbody');
-  if (res.code !== 200 || !res.data.length) {
+  if (res.code !== 200) {
+    tbody.innerHTML = `<tr><td colspan="8" class="no-data">查询失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
+    document.getElementById('oq-count').textContent = '';
+    lastObQueryData = [];
+    lastObOrderMap = {};
+    return;
+  }
+  if (!res.data || !res.data.length) {
     tbody.innerHTML = '<tr><td colspan="8" class="no-data">暂无数据</td></tr>';
     document.getElementById('oq-count').textContent = '';
     lastObQueryData = [];
@@ -823,6 +1025,112 @@ function exportOutbound() {
   const headers = ['出库单号', '出库时间', '仓库', '车次', '物料批号', '设备', '包号', '清单包号', '重量(kg)', '操作员'];
   const rows = lastObQueryData.map(r => [r.order_no, r.created_at, r.factory, r.trip, r.batch_no, r.equipment, r.package_no, r.list_no, r.weight, r.operator]);
   if (downloadXLSX(`出库查询_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
+}
+
+async function summaryOutbound() {
+  const query = _obQueryFilterValues();
+  lastObSummaryQuery = query;
+  const res = await api('GET', '/api/outbound/summary?' + new URLSearchParams(query));
+  document.getElementById('oq-list-card').style.display = 'none';
+  document.getElementById('oq-summary-card').style.display = '';
+  const tbody = document.getElementById('oq-summary-tbody');
+  const countEl = document.getElementById('oq-summary-count');
+  if (res.code !== 200) {
+    lastObSummaryData = [];
+    countEl.textContent = '';
+    tbody.innerHTML = `<tr><td colspan="5" class="no-data">汇总失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
+    return;
+  }
+  const data = res.data || [];
+  lastObSummaryData = data;
+  const truncated = !!res.truncated;
+  const groups = res.group_count ?? data.length;
+  const totalText = `合计 ${res.total_packages ?? 0} 包 / ${res.total_weight ?? 0} kg`;
+  countEl.textContent = truncated
+    ? `共 ${groups} 组，${totalText}，当前显示前 ${data.length} 组（已截断，请缩小汇总范围）`
+    : `共 ${groups} 组，${totalText}`;
+  if (truncated) {
+    showToast(`汇总结果超过 ${res.limit || 5000} 组，已截断，请缩小汇总范围`, 'error', 4000);
+  }
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="no-data">暂无出库汇总数据</td></tr>';
+    return;
+  }
+  tbody.innerHTML = data.map((r, i) => `
+    <tr class="inv-stat-row" data-action="view-oq-summary-detail" data-index="${i}" title="点击查看对应明细">
+      <td>${escHtml(r.factory)}</td>
+      <td>${escHtml(r.trip)}</td>
+      <td>${escHtml(r.batch_no)}</td>
+      <td>${escHtml(r.pkg_count)}</td>
+      <td>${escHtml(r.total_weight)}</td>
+    </tr>
+  `).join('');
+}
+
+function exportOutboundSummary() {
+  if (!lastObSummaryData.length) { showToast('暂无数据可导出，请先汇总', 'error'); return; }
+  const headers = ['仓库', '车次', '物料批次', '数量（包）', '质量合计（kg）'];
+  const rows = lastObSummaryData.map(r => [r.factory, r.trip, r.batch_no, r.pkg_count, r.total_weight]);
+  if (downloadXLSX(`出库汇总_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
+}
+
+async function showOqSummaryDetail(index) {
+  const row = lastObSummaryData[index];
+  if (!row) return;
+  const params = new URLSearchParams({
+    date: lastObSummaryQuery.date || '',
+    factory: row.factory ?? '',
+    trip: row.trip ?? '',
+    batch_no: row.batch_no ?? ''
+  });
+  const res = await api('GET', '/api/outbound/summary/details?' + params);
+  if (res.code !== 200) {
+    showToast(res.msg || '加载明细失败', 'error');
+    return;
+  }
+  const data = res.data || [];
+  lastObSummaryDetailData = data;
+  const total = typeof res.total === 'number' ? res.total : data.length;
+  const truncated = !!res.truncated || total > data.length;
+  document.getElementById('oq-summary-detail-title').textContent =
+    `仓库：${row.factory ?? ''}　车次：${row.trip ?? ''}　物料批次：${row.batch_no ?? ''}`;
+  document.getElementById('oq-summary-detail-total').textContent = total;
+  document.getElementById('oq-summary-detail-weight').textContent = res.total_weight ?? row.total_weight ?? 0;
+  document.getElementById('oq-summary-detail-tip').textContent = truncated
+    ? `（明细共 ${total} 条，仅显示前 ${data.length} 条，请缩小汇总范围）`
+    : '';
+  const tbody = document.getElementById('oq-summary-detail-tbody');
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="no-data">暂无明细数据</td></tr>';
+  } else {
+    tbody.innerHTML = data.map((item, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td>${escHtml(item.list_no)}</td>
+        <td>${escHtml(item.weight)}</td>
+        <td>${escHtml(item.factory)}</td>
+        <td>${escHtml(item.trip)}</td>
+        <td>${escHtml(item.outbound_time || '')}</td>
+      </tr>
+    `).join('');
+  }
+  document.getElementById('oq-summary-detail-overlay').classList.add('show');
+  if (truncated) {
+    showToast(`明细共 ${total} 条，仅显示前 ${data.length} 条，请缩小汇总范围`, 'error', 4000);
+  }
+}
+
+function closeOutboundSummaryDetail() {
+  document.getElementById('oq-summary-detail-overlay').classList.remove('show');
+}
+
+function exportOutboundSummaryDetail() {
+  if (!lastObSummaryDetailData.length) { showToast('暂无数据可导出', 'error'); return; }
+  const headers = ['序号', '清单包号', '质量（kg）', '仓库', '车次', '出库时间'];
+  const rows = lastObSummaryDetailData.map((r, i) => [
+    i + 1, r.list_no, r.weight, r.factory, r.trip, r.outbound_time || ''
+  ]);
+  if (downloadXLSX(`出库汇总明细_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
 function showObDetail(orderNo) {
@@ -1902,6 +2210,8 @@ function setupDelegatedClicks() {
       case 'delete-factory':   deleteFactory(Number(d.id), d.name); break;
       case 'edit-inv':         openInvEdit(Number(d.id), d.batch, d.equipment, d.pkg, Number(d.weight), d.factory); break;
       case 'view-inv-stat-detail': showInvStatDetail(Number(d.index)); break;
+      case 'view-iq-summary-detail': showIbSummaryDetail(Number(d.index)); break;
+      case 'view-oq-summary-detail': showOqSummaryDetail(Number(d.index)); break;
       case 'edit-user':        openEditUser(Number(d.id), d.username, d.role); break;
       case 'delete-user':      deleteUser(Number(d.id), d.username); break;
       case 'toggle-audit-detail': toggleAuditDetail(el); break;

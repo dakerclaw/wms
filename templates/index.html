@@ -282,7 +282,7 @@
       <h2>入库查询</h2>
     </div>
     <div class="card">
-      <div class="card-title">查询条件</div>
+      <div class="card-title">查询 / 汇总条件</div>
       <div class="form-row">
         <div class="form-group">
           <label>开始时间</label>
@@ -308,13 +308,42 @@
           <input type="text" class="form-control" id="iq-batch" placeholder="模糊搜索">
         </div>
       </div>
-      <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
+      <p style="font-size:12px;color:#888;margin:4px 0 0;">
+        「汇总」按仓库、物料批次、设备分组汇总包数与质量合计；「查询」显示入库明细。条件留空表示不限。
+      </p>
+      <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:12px;gap:8px;">
+        <button class="btn btn-default" onclick="clearIbQuery()">清空</button>
+        <button class="btn btn-primary" onclick="summaryInbound()">🔍 汇总</button>
         <button class="btn btn-primary" onclick="queryInbound()">🔍 查询</button>
-        <button class="btn btn-success" onclick="exportInbound()">📥 导出Excel</button>
       </div>
     </div>
-    <div class="card">
-      <div class="card-title">查询结果 <span id="iq-count" style="font-size:13px;font-weight:normal;color:#888;"></span></div>
+    <div class="card" id="iq-summary-card" style="display:none;">
+      <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>汇总结果 <span style="font-size:12px;font-weight:normal;color:#888;">（点击行查看对应明细）</span> <span id="iq-summary-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
+        <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportInboundSummary()">📥 导出汇总</button>
+      </div>
+      <div class="result-table-wrap">
+        <table class="result-table">
+          <thead>
+            <tr>
+              <th>仓库</th>
+              <th>物料批次</th>
+              <th>设备</th>
+              <th>数量（包）</th>
+              <th>质量合计（kg）</th>
+            </tr>
+          </thead>
+          <tbody id="iq-summary-tbody">
+            <tr><td colspan="5" class="no-data">请设置条件后点击「汇总」按钮</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" id="iq-list-card" style="display:none;">
+      <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>查询结果 <span id="iq-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
+        <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportInbound()">📥 导出Excel</button>
+      </div>
       <div class="result-table-wrap">
         <table class="result-table">
           <thead>
@@ -330,10 +359,40 @@
             </tr>
           </thead>
           <tbody id="iq-tbody">
-            <tr><td colspan="8" class="no-data">请输入条件后点击查询</td></tr>
+            <tr><td colspan="8" class="no-data">请设置条件后点击「查询」按钮</td></tr>
           </tbody>
         </table>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 入库汇总明细弹窗 -->
+<div class="confirm-overlay" id="iq-summary-detail-overlay" style="z-index:1050;">
+  <div class="confirm-modal" style="width:860px;max-height:80vh;overflow-y:auto;">
+    <h3>📋 入库汇总明细</h3>
+    <p class="order-no" id="iq-summary-detail-title"></p>
+    <div class="confirm-summary" style="margin-top:0;">
+      <span>共 <strong id="iq-summary-detail-total">0</strong> 包，质量合计 <strong id="iq-summary-detail-weight">0</strong> kg<span id="iq-summary-detail-tip" style="color:#fa8c16;margin-left:8px;"></span></span>
+    </div>
+    <div class="result-table-wrap">
+      <table class="result-table">
+        <thead>
+          <tr>
+            <th>序号</th>
+            <th>清单包号</th>
+            <th>质量（kg）</th>
+            <th>仓库</th>
+            <th>包装形式</th>
+            <th>入库时间</th>
+          </tr>
+        </thead>
+        <tbody id="iq-summary-detail-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:12px;margin-top:24px;">
+      <button class="btn btn-success" onclick="exportInboundSummaryDetail()">📥 导出Excel</button>
+      <button class="btn btn-default" onclick="closeInboundSummaryDetail()">关闭</button>
     </div>
   </div>
 </div>
@@ -444,7 +503,7 @@
       <h2>出库查询</h2>
     </div>
     <div class="card">
-      <div class="card-title">查询条件</div>
+      <div class="card-title">查询 / 汇总条件</div>
       <div class="form-row">
         <div class="form-group">
           <label>日期</label>
@@ -466,13 +525,42 @@
           <input type="text" class="form-control" id="oq-batch" placeholder="模糊搜索">
         </div>
       </div>
-      <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
+      <p style="font-size:12px;color:#888;margin:4px 0 0;">
+        「汇总」按仓库、车次、物料批次分组汇总包数与质量合计；「查询」显示出库单列表。日期留空表示不限。
+      </p>
+      <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:12px;gap:8px;">
+        <button class="btn btn-default" onclick="clearObQuery()">清空</button>
+        <button class="btn btn-primary" onclick="summaryOutbound()">🔍 汇总</button>
         <button class="btn btn-primary" onclick="queryOutbound()">🔍 查询</button>
-        <button class="btn btn-success" onclick="exportOutbound()">📥 导出Excel</button>
       </div>
     </div>
-    <div class="card">
-      <div class="card-title">出库单列表 <span id="oq-count" style="font-size:13px;font-weight:normal;color:#888;"></span></div>
+    <div class="card" id="oq-summary-card" style="display:none;">
+      <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>汇总结果 <span style="font-size:12px;font-weight:normal;color:#888;">（点击行查看对应明细）</span> <span id="oq-summary-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
+        <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportOutboundSummary()">📥 导出汇总</button>
+      </div>
+      <div class="result-table-wrap">
+        <table class="result-table">
+          <thead>
+            <tr>
+              <th>仓库</th>
+              <th>车次</th>
+              <th>物料批次</th>
+              <th>数量（包）</th>
+              <th>质量合计（kg）</th>
+            </tr>
+          </thead>
+          <tbody id="oq-summary-tbody">
+            <tr><td colspan="5" class="no-data">请设置条件后点击「汇总」按钮</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" id="oq-list-card" style="display:none;">
+      <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span>出库单列表 <span id="oq-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
+        <button class="btn btn-success btn-sm" style="margin-left:auto;" onclick="exportOutbound()">📥 导出Excel</button>
+      </div>
       <div class="result-table-wrap">
         <table class="result-table">
           <thead>
@@ -488,10 +576,40 @@
             </tr>
           </thead>
           <tbody id="oq-tbody">
-            <tr><td colspan="8" class="no-data">请输入条件后点击查询</td></tr>
+            <tr><td colspan="8" class="no-data">请设置条件后点击「查询」按钮</td></tr>
           </tbody>
         </table>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 出库汇总明细弹窗 -->
+<div class="confirm-overlay" id="oq-summary-detail-overlay" style="z-index:1050;">
+  <div class="confirm-modal" style="width:860px;max-height:80vh;overflow-y:auto;">
+    <h3>📋 出库汇总明细</h3>
+    <p class="order-no" id="oq-summary-detail-title"></p>
+    <div class="confirm-summary" style="margin-top:0;">
+      <span>共 <strong id="oq-summary-detail-total">0</strong> 包，质量合计 <strong id="oq-summary-detail-weight">0</strong> kg<span id="oq-summary-detail-tip" style="color:#fa8c16;margin-left:8px;"></span></span>
+    </div>
+    <div class="result-table-wrap">
+      <table class="result-table">
+        <thead>
+          <tr>
+            <th>序号</th>
+            <th>清单包号</th>
+            <th>质量（kg）</th>
+            <th>仓库</th>
+            <th>车次</th>
+            <th>出库时间</th>
+          </tr>
+        </thead>
+        <tbody id="oq-summary-detail-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:12px;margin-top:24px;">
+      <button class="btn btn-success" onclick="exportOutboundSummaryDetail()">📥 导出Excel</button>
+      <button class="btn btn-default" onclick="closeOutboundSummaryDetail()">关闭</button>
     </div>
   </div>
 </div>
