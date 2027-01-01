@@ -77,113 +77,10 @@
         <h3>库存管理</h3>
         <p>查询、修改、导入库存，按仓库/批次/设备统计</p>
       </div>
-      <div class="menu-card" onclick="showPage('page-overview')">
-        <div class="icon">📊</div>
-        <h3>数据概览</h3>
-        <p>昨日入库与今日出库快速汇总</p>
-      </div>
-    </div>
-    <!-- 管理员专属 -->
-    <div id="admin-menu-card" style="display:none;margin-top:24px;">
-      <div class="menu-grid">
-        <div class="menu-card" style="border:2px dashed #eb2f96;" onclick="showPage('page-factory-manage')">
-          <div class="icon">🏭</div>
-          <h3>仓库管理</h3>
-          <p>新增、修改、删除仓库（管理员）</p>
-        </div>
-        <div class="menu-card" style="border:2px dashed #fa8c16;" onclick="showPage('page-user-manage')">
-          <div class="icon">👤</div>
-          <h3>账号管理</h3>
-          <p>新增、修改、删除系统账号（管理员）</p>
-        </div>
-        <div class="menu-card" style="border:2px dashed #1677ff;" onclick="openBackupModal()">
-          <div class="icon">💾</div>
-          <h3>数据库备份</h3>
-          <p>手动备份数据库 / 删除旧备份文件</p>
-        </div>
-        <div class="menu-card" style="border:2px dashed #722ed1;" onclick="showPage('page-audit')">
-          <div class="icon">📜</div>
-          <h3>审计日志</h3>
-          <p>查看谁在什么时间录入、修改、删除了什么（管理员）</p>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ==================== 数据概览 ==================== -->
-<div class="page" id="page-overview">
-  <div class="content-wrap">
-    <div class="page-header">
-      <button class="back-btn" onclick="showPage('page-menu')">←</button>
-      <h2>数据概览</h2>
-      <button class="btn btn-default btn-sm" style="margin-left:auto;" onclick="loadOverview()">🔄 刷新</button>
-    </div>
-
-    <!-- 时间范围提示 -->
-    <div id="overview-time-tip" class="overview-time-tip">加载中…</div>
-
-    <!-- 汇总数字卡片 -->
-    <div class="overview-stat-row">
-      <div class="overview-stat-card" style="border-top:3px solid #1677ff;">
-        <div class="overview-stat-label">入库包数</div>
-        <div class="overview-stat-num" id="ov-ib-pkg">—</div>
-      </div>
-      <div class="overview-stat-card" style="border-top:3px solid #1677ff;">
-        <div class="overview-stat-label">入库总质量（kg）</div>
-        <div class="overview-stat-num" id="ov-ib-weight">—</div>
-      </div>
-      <div class="overview-stat-card" style="border-top:3px solid #52c41a;">
-        <div class="overview-stat-label">出库车次</div>
-        <div class="overview-stat-num" id="ov-ob-trip">—</div>
-      </div>
-      <div class="overview-stat-card" style="border-top:3px solid #52c41a;">
-        <div class="overview-stat-label">出库包数</div>
-        <div class="overview-stat-num" id="ov-ob-pkg">—</div>
-      </div>
-      <div class="overview-stat-card" style="border-top:3px solid #52c41a;">
-        <div class="overview-stat-label">出库总质量（kg）</div>
-        <div class="overview-stat-num" id="ov-ob-weight">—</div>
-      </div>
-    </div>
-
-    <!-- 入库明细汇总 -->
-    <div class="card">
-      <div class="card-title" style="color:#1677ff;">📥 入库统计（按设备 / 物料批次）</div>
-      <div class="result-table-wrap">
-        <table class="result-table">
-          <thead>
-            <tr>
-              <th>设备</th>
-              <th>物料批号</th>
-              <th>包数</th>
-              <th>总质量（kg）</th>
-            </tr>
-          </thead>
-          <tbody id="ov-ib-tbody">
-            <tr><td colspan="4" class="no-data">加载中…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- 出库明细汇总 -->
-    <div class="card">
-      <div class="card-title" style="color:#52c41a;">📤 出库统计（按仓库 / 车次）</div>
-      <div class="result-table-wrap">
-        <table class="result-table">
-          <thead>
-            <tr>
-              <th>仓库</th>
-              <th>车次</th>
-              <th>包数</th>
-              <th>总质量（kg）</th>
-            </tr>
-          </thead>
-          <tbody id="ov-ob-tbody">
-            <tr><td colspan="4" class="no-data">加载中…</td></tr>
-          </tbody>
-        </table>
+      <div class="menu-card" id="system-menu-card" onclick="showPage('page-system-manage')">
+        <div class="icon">⚙️</div>
+        <h3>系统管理</h3>
+        <p>个人账号设置；管理员管理账号、仓库、备份与审计日志</p>
       </div>
     </div>
   </div>
@@ -832,127 +729,240 @@
   </div>
 </div>
 
-<!-- ==================== 审计日志 ==================== -->
-<div class="page" id="page-audit">
+<!-- ==================== 系统管理 ==================== -->
+<div class="page" id="page-system-manage">
   <div class="content-wrap">
     <div class="page-header">
       <button class="back-btn" onclick="showPage('page-menu')">←</button>
-      <h2>审计日志</h2>
-      <button class="btn btn-default btn-sm" style="margin-left:auto;" onclick="loadAuditLogs()">🔄 刷新</button>
+      <h2>系统管理</h2>
     </div>
-    <div class="card">
-      <div class="card-title">查询条件</div>
-      <div class="form-row">
-        <div class="form-group">
-          <label>操作模块</label>
-          <select class="form-control" id="audit-module">
-            <option value="">全部</option>
-            <option value="auth">登录</option>
-            <option value="inbound">入库</option>
-            <option value="outbound">出库</option>
-            <option value="inventory">库存</option>
-            <option value="factory">仓库</option>
-            <option value="user">账号</option>
-            <option value="backup">备份</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>操作人</label>
-          <input type="text" class="form-control no-uppercase" id="audit-username" placeholder="模糊搜索" onkeydown="if(event.key==='Enter')loadAuditLogs(1)">
-        </div>
-        <div class="form-group">
-          <label>开始日期</label>
-          <input type="date" class="form-control" id="audit-start">
-        </div>
-        <div class="form-group">
-          <label>结束日期</label>
-          <input type="date" class="form-control" id="audit-end">
-        </div>
-        <div class="form-group">
-          <label>关键字</label>
-          <input type="text" class="form-control no-uppercase" id="audit-keyword" placeholder="对象 / 详情 / IP" onkeydown="if(event.key==='Enter')loadAuditLogs(1)">
-        </div>
-      </div>
-      <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
-        <button class="btn btn-default" onclick="resetAuditQuery()">清空</button>
-        <button class="btn btn-primary" onclick="loadAuditLogs(1)">🔍 查询</button>
-      </div>
+    <div class="sys-tabs" id="sys-tabs">
+      <button type="button" class="sys-tab active" data-sys-tab="profile" id="sys-tab-profile" onclick="switchSysTab('profile')">账号设置</button>
+      <button type="button" class="sys-tab sys-admin-tab" data-sys-tab="users" id="sys-tab-users" onclick="switchSysTab('users')">账号管理</button>
+      <button type="button" class="sys-tab sys-admin-tab" data-sys-tab="factories" id="sys-tab-factories" onclick="switchSysTab('factories')">仓库管理</button>
+      <button type="button" class="sys-tab sys-admin-tab" data-sys-tab="backup" id="sys-tab-backup" onclick="switchSysTab('backup')">数据库备份</button>
+      <button type="button" class="sys-tab sys-admin-tab" data-sys-tab="audit" id="sys-tab-audit" onclick="switchSysTab('audit')">审计日志</button>
     </div>
-    <div class="card">
-      <div class="card-title">日志列表 <span id="audit-count" style="font-size:13px;font-weight:normal;color:#888;"></span></div>
-      <div class="result-table-wrap">
-        <table class="result-table audit-table">
-          <thead>
-            <tr>
-              <th style="white-space:nowrap;">时间</th>
-              <th>操作人</th>
-              <th>操作</th>
-              <th>对象</th>
-              <th>详情</th>
-              <th>IP</th>
-            </tr>
-          </thead>
-          <tbody id="audit-tbody">
-            <tr><td colspan="6" class="no-data">加载中…</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="audit-pager" id="audit-pager" style="display:none;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px;flex-wrap:wrap;">
-        <span id="audit-page-info" style="font-size:13px;color:#666;"></span>
-        <button class="btn btn-default btn-sm" id="audit-prev" onclick="auditPage(-1)">上一页</button>
-        <button class="btn btn-default btn-sm" id="audit-next" onclick="auditPage(1)">下一页</button>
-      </div>
-    </div>
-  </div>
-</div>
 
-<!-- ==================== 账号管理 ==================== -->
-<div class="page" id="page-user-manage">
-  <div class="content-wrap">
-    <div class="page-header">
-      <button class="back-btn" onclick="showPage('page-menu')">←</button>
-      <h2>账号管理</h2>
-    </div>
-    <div class="card">
-      <div class="card-title">新增账号</div>
-      <div class="form-row">
-        <div class="form-group">
-          <label>用户名 <span style="color:red">*</span></label>
-          <input type="text" class="form-control no-uppercase" id="um-username" placeholder="请输入用户名">
+    <!-- 账号设置（所有登录用户） -->
+    <div class="sys-pane active" id="sys-pane-profile">
+      <div class="card">
+        <div class="card-title">当前账号</div>
+        <p style="font-size:14px;color:#555;">
+          用户名：<strong id="sys-profile-username" style="color:#1a3a5c;"></strong>
+          &nbsp;&nbsp;角色：<strong id="sys-profile-role" style="color:#1a3a5c;"></strong>
+        </p>
+      </div>
+      <div class="card">
+        <div class="card-title">修改用户名</div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>新用户名</label>
+            <input type="text" class="form-control no-uppercase" id="sys-new-username" maxlength="64" placeholder="请输入新用户名">
+          </div>
         </div>
-        <div class="form-group">
-          <label>初始密码 <span style="color:red">*</span></label>
-          <input type="password" class="form-control" id="um-password" placeholder="至少 6 位，首次登录须修改" autocomplete="new-password">
+        <p id="sys-username-tip" style="font-size:12px;color:#888;margin:4px 0 0;">
+          修改后请使用新用户名登录；当前登录保持有效。
+        </p>
+        <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:12px;gap:8px;">
+          <button class="btn btn-primary" id="sys-username-submit" onclick="changeOwnUsername()">保存用户名</button>
         </div>
-        <div class="form-group">
-          <label>角色</label>
-          <select class="form-control" id="um-role">
-            <option value="user">普通用户</option>
-            <option value="admin">管理员</option>
-          </select>
+      </div>
+      <div class="card">
+        <div class="card-title">修改密码</div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>原密码</label>
+            <input type="password" class="form-control" id="sys-pwd-old" autocomplete="current-password" placeholder="请输入原密码">
+          </div>
+          <div class="form-group">
+            <label>新密码（至少 6 位）</label>
+            <input type="password" class="form-control" id="sys-pwd-new" autocomplete="new-password" placeholder="请输入新密码">
+          </div>
+          <div class="form-group">
+            <label>确认新密码</label>
+            <input type="password" class="form-control" id="sys-pwd-confirm" autocomplete="new-password" placeholder="请再次输入新密码" onkeydown="if(event.key==='Enter')changeOwnPassword()">
+          </div>
         </div>
-        <div class="form-group" style="display:flex;align-items:flex-end;">
-          <button class="btn btn-success" style="width:100%;" onclick="addUser()">＋ 新增</button>
+        <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
+          <button class="btn btn-default" onclick="resetOwnProfileForm()">清空</button>
+          <button class="btn btn-primary" id="sys-pwd-submit" onclick="changeOwnPassword()">保存密码</button>
         </div>
       </div>
     </div>
-    <div class="card">
-      <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;">
-        <span>账号列表</span>
-        <div style="display:flex;gap:8px;">
-          <button class="btn btn-success btn-sm" onclick="exportUsers()">📤 导出账号</button>
-          <button class="btn btn-primary btn-sm" onclick="openImportUsers()">📥 导入账号</button>
+
+    <!-- 账号管理（管理员） -->
+    <div class="sys-pane sys-admin-pane" id="sys-pane-users">
+      <div class="card">
+        <div class="card-title">新增账号</div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>用户名 <span style="color:red">*</span></label>
+            <input type="text" class="form-control no-uppercase" id="um-username" placeholder="请输入用户名">
+          </div>
+          <div class="form-group">
+            <label>初始密码 <span style="color:red">*</span></label>
+            <input type="password" class="form-control" id="um-password" placeholder="至少 6 位，首次登录须修改" autocomplete="new-password">
+          </div>
+          <div class="form-group">
+            <label>角色</label>
+            <select class="form-control" id="um-role">
+              <option value="user">普通用户</option>
+              <option value="admin">管理员</option>
+            </select>
+          </div>
+          <div class="form-group" style="display:flex;align-items:flex-end;">
+            <button class="btn btn-success" style="width:100%;" onclick="addUser()">＋ 新增</button>
+          </div>
         </div>
       </div>
-      <div class="result-table-wrap">
-        <table class="result-table">
-          <thead>
-            <tr><th>ID</th><th>用户名</th><th>角色</th><th>创建时间</th><th>操作</th></tr>
-          </thead>
-          <tbody id="um-tbody">
-            <tr><td colspan="5" class="no-data">加载中...</td></tr>
-          </tbody>
-        </table>
+      <div class="card">
+        <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;">
+          <span>账号列表</span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-success btn-sm" onclick="exportUsers()">📤 导出账号</button>
+            <button class="btn btn-primary btn-sm" onclick="openImportUsers()">📥 导入账号</button>
+          </div>
+        </div>
+        <div class="result-table-wrap">
+          <table class="result-table">
+            <thead>
+              <tr><th>ID</th><th>用户名</th><th>角色</th><th>创建时间</th><th>操作</th></tr>
+            </thead>
+            <tbody id="um-tbody">
+              <tr><td colspan="5" class="no-data">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 仓库管理（管理员） -->
+    <div class="sys-pane sys-admin-pane" id="sys-pane-factories">
+      <div class="card">
+        <div class="card-title">新增仓库</div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>仓库名称 <span style="color:red">*</span></label>
+            <input type="text" class="form-control" id="fm-name" placeholder="请输入仓库名称">
+          </div>
+          <div class="form-group">
+            <label>排序号</label>
+            <input type="number" class="form-control" id="fm-order" value="0" min="0">
+          </div>
+          <div class="form-group" style="display:flex;align-items:flex-end;">
+            <button class="btn btn-success" style="width:100%;" onclick="addFactory()">＋ 新增</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">仓库列表</div>
+        <div class="result-table-wrap">
+          <table class="result-table">
+            <thead>
+              <tr><th>ID</th><th>仓库名称</th><th>排序号</th><th>创建时间</th><th>操作</th></tr>
+            </thead>
+            <tbody id="fm-tbody">
+              <tr><td colspan="5" class="no-data">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 数据库备份（管理员） -->
+    <div class="sys-pane sys-admin-pane" id="sys-pane-backup">
+      <div class="card">
+        <div class="card-title">数据库备份</div>
+        <p id="backup-keep-tip" style="margin-top:10px;font-size:13px;color:#8c6d1f;background:#fffbe6;border:1px solid #ffe58f;border-radius:6px;padding:8px 12px;line-height:1.6;">
+          备份文件最多保留 7 天，超过 7 天的旧备份将自动清理（启动、创建备份或查看列表时触发）。
+        </p>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="doCreateBackup()" id="backup-create-btn">立即备份</button>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;">
+          <span style="font-size:13px;color:#888;white-space:nowrap;">查询此日期及之前的备份：</span>
+          <input type="date" class="form-control" id="backup-query-date" style="width:auto;">
+          <button class="btn btn-default" onclick="queryBackupList()">查询</button>
+          <button class="btn btn-danger" id="backup-delete-btn" style="display:none;" onclick="doDeleteBackups()">删除查询结果</button>
+        </div>
+        <div id="backup-result-tip" style="display:none;margin-top:10px;padding:10px 16px;border-radius:6px;font-size:13px;"></div>
+        <div style="margin-top:16px;">
+          <div style="font-size:13px;font-weight:600;color:#444;margin-bottom:8px;" id="backup-list-title">现有备份文件</div>
+          <div id="backup-list-wrap">
+            <div style="text-align:center;color:#bbb;padding:24px 0;font-size:13px;">加载中…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 审计日志（管理员） -->
+    <div class="sys-pane sys-admin-pane" id="sys-pane-audit">
+      <div class="card">
+        <div class="card-title">查询条件</div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>操作模块</label>
+            <select class="form-control" id="audit-module">
+              <option value="">全部</option>
+              <option value="auth">登录</option>
+              <option value="inbound">入库</option>
+              <option value="outbound">出库</option>
+              <option value="inventory">库存</option>
+              <option value="factory">仓库</option>
+              <option value="user">账号</option>
+              <option value="backup">备份</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>操作人</label>
+            <input type="text" class="form-control no-uppercase" id="audit-username" placeholder="模糊搜索" onkeydown="if(event.key==='Enter')loadAuditLogs(1)">
+          </div>
+          <div class="form-group">
+            <label>开始日期</label>
+            <input type="date" class="form-control" id="audit-start">
+          </div>
+          <div class="form-group">
+            <label>结束日期</label>
+            <input type="date" class="form-control" id="audit-end">
+          </div>
+          <div class="form-group">
+            <label>关键字</label>
+            <input type="text" class="form-control no-uppercase" id="audit-keyword" placeholder="对象 / 详情 / IP" onkeydown="if(event.key==='Enter')loadAuditLogs(1)">
+          </div>
+        </div>
+        <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
+          <button class="btn btn-default" onclick="resetAuditQuery()">清空</button>
+          <button class="btn btn-primary" onclick="loadAuditLogs(1)">🔍 查询</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span>日志列表 <span id="audit-count" style="font-size:13px;font-weight:normal;color:#888;"></span></span>
+          <button class="btn btn-default btn-sm" style="margin-left:auto;" onclick="loadAuditLogs(1)">🔄 刷新</button>
+        </div>
+        <div class="result-table-wrap">
+          <table class="result-table audit-table">
+            <thead>
+              <tr>
+                <th style="white-space:nowrap;">时间</th>
+                <th>操作人</th>
+                <th>操作</th>
+                <th>对象</th>
+                <th>详情</th>
+                <th>IP</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody">
+              <tr><td colspan="6" class="no-data">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="audit-pager" id="audit-pager" style="display:none;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px;flex-wrap:wrap;">
+          <span id="audit-page-info" style="font-size:13px;color:#666;"></span>
+          <button class="btn btn-default btn-sm" id="audit-prev" onclick="auditPage(-1)">上一页</button>
+          <button class="btn btn-default btn-sm" id="audit-next" onclick="auditPage(1)">下一页</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1000,45 +1010,6 @@
   </div>
 </div>
 
-<!-- ==================== 仓库管理 ==================== -->
-<div class="page" id="page-factory-manage">
-  <div class="content-wrap">
-    <div class="page-header">
-      <button class="back-btn" onclick="showPage('page-menu')">←</button>
-      <h2>仓库管理</h2>
-    </div>
-    <div class="card">
-      <div class="card-title">新增仓库</div>
-      <div class="form-row">
-        <div class="form-group">
-          <label>仓库名称 <span style="color:red">*</span></label>
-          <input type="text" class="form-control" id="fm-name" placeholder="请输入仓库名称">
-        </div>
-        <div class="form-group">
-          <label>排序号</label>
-          <input type="number" class="form-control" id="fm-order" value="0" min="0">
-        </div>
-        <div class="form-group" style="display:flex;align-items:flex-end;">
-          <button class="btn btn-success" style="width:100%;" onclick="addFactory()">＋ 新增</button>
-        </div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-title">仓库列表</div>
-      <div class="result-table-wrap">
-        <table class="result-table">
-          <thead>
-            <tr><th>ID</th><th>仓库名称</th><th>排序号</th><th>创建时间</th><th>操作</th></tr>
-          </thead>
-          <tbody id="fm-tbody">
-            <tr><td colspan="5" class="no-data">加载中...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-</div>
-
 <!-- 修改仓库弹窗 -->
 <div class="confirm-overlay" id="edit-factory-overlay">
   <div class="confirm-modal" style="width:380px;">
@@ -1077,41 +1048,6 @@
     <div class="modal-actions" style="display:flex;gap:12px;margin-top:20px;justify-content:flex-end;">
       <button class="btn btn-default" onclick="closeImportUsers()">取消</button>
       <button class="btn btn-primary" id="import-users-submit" onclick="doImportUsers()">开始导入</button>
-    </div>
-  </div>
-</div>
-
-<!-- 数据库备份管理弹窗 -->
-<div class="confirm-overlay" id="backup-overlay">
-  <div class="confirm-modal" style="width:520px;max-height:90vh;overflow-y:auto;">
-    <h3>💾 数据库备份</h3>
-    <p id="backup-keep-tip" style="margin-top:10px;font-size:13px;color:#8c6d1f;background:#fffbe6;border:1px solid #ffe58f;border-radius:6px;padding:8px 12px;line-height:1.6;">
-      备份文件最多保留 7 天，超过 7 天的旧备份将自动清理（启动、创建备份或查看列表时触发）。
-    </p>
-
-    <!-- 操作区 -->
-    <div style="display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap;">
-      <button class="btn btn-primary" onclick="doCreateBackup()" id="backup-create-btn">立即备份</button>
-    </div>
-    <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;">
-      <span style="font-size:13px;color:#888;white-space:nowrap;">查询此日期及之前的备份：</span>
-      <input type="date" class="form-control" id="backup-query-date">
-      <button class="btn btn-default" onclick="queryBackupList()">查询</button>
-      <button class="btn btn-danger" id="backup-delete-btn" style="display:none;" onclick="doDeleteBackups()">删除查询结果</button>
-    </div>
-    <!-- 查询结果提示 -->
-    <div id="backup-result-tip" style="display:none;margin-top:10px;padding:10px 16px;border-radius:6px;font-size:13px;"></div>
-
-    <!-- 备份列表 -->
-    <div style="margin-top:16px;">
-      <div style="font-size:13px;font-weight:600;color:#444;margin-bottom:8px;" id="backup-list-title">现有备份文件</div>
-      <div id="backup-list-wrap">
-        <div style="text-align:center;color:#bbb;padding:24px 0;font-size:13px;">加载中…</div>
-      </div>
-    </div>
-
-    <div class="modal-actions" style="margin-top:16px;justify-content:flex-end;display:flex;">
-      <button class="btn btn-default" onclick="closeBackupModal()">关闭</button>
     </div>
   </div>
 </div>

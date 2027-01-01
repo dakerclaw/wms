@@ -416,6 +416,7 @@ AUDIT_ACTIONS = {
     'logout':         ('auth',      '退出登录'),
     'login_failed':   ('auth',      '登录失败'),
     'password_change': ('auth',     '修改密码'),
+    'username_change': ('auth',     '修改用户名'),
     'inbound_create': ('inbound',   '物料入库'),
     'outbound_create': ('outbound', '物料出库'),
     'inventory_update': ('inventory', '修改库存'),
@@ -721,6 +722,41 @@ def me():
         return jsonify({'code': 401, 'msg': '登录状态已失效，请重新登录'}), 401
     return jsonify({'code': 200, 'user': u['username'], 'role': u['role'],
                     'must_change_pwd': bool(u['must_change_pwd'])})
+
+
+@app.route('/api/change-username', methods=['POST'])
+@require_login
+def change_username():
+    """当前登录用户修改自己的用户名（内置管理员 admin 不允许修改）。"""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        data = {}
+    new_username = str(data.get('new_username', '') or '').strip()
+    password = str(data.get('password', '') or '').strip()
+    if not new_username:
+        return jsonify({'code': 400, 'msg': '新用户名不能为空'})
+    if len(new_username) > 64:
+        return jsonify({'code': 400, 'msg': '用户名不能超过 64 个字符'})
+    u = _session_user()
+    if u is None:
+        return jsonify({'code': 401, 'msg': '登录状态已失效，请重新登录'}), 401
+    old_username = u['username']
+    if old_username == 'admin':
+        return jsonify({'code': 400, 'msg': '内置管理员账号不能修改用户名'})
+    if new_username == old_username:
+        return jsonify({'code': 400, 'msg': '新用户名与原用户名相同'})
+    if password and not verify_pwd(u['password'], password):
+        return jsonify({'code': 400, 'msg': '密码错误'})
+    conn = get_db()
+    try:
+        conn.execute('UPDATE users SET username=? WHERE id=?', (new_username, u['id']))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'code': 400, 'msg': '用户名已存在'})
+    session['user'] = new_username
+    audit('username_change', new_username, f'用户名: {old_username} → {new_username}')
+    return jsonify({'code': 200, 'msg': '用户名修改成功', 'username': new_username})
 
 
 @app.route('/api/change-password', methods=['POST'])
@@ -1094,65 +1130,6 @@ def audit_logs():
         data.append(d)
     return jsonify({'code': 200, 'data': data, 'total': total,
                     'page': page, 'page_size': page_size})
-
-
-# ==================== 概览 ====================
-
-@app.route('/api/overview', methods=['GET'])
-@require_login
-def overview():
-    now = now_bj()
-    if now.hour < 8:
-        today_8 = now.replace(hour=8, minute=0, second=0, microsecond=0) - datetime.timedelta(days=1)
-    else:
-        today_8 = now.replace(hour=8, minute=0, second=0, microsecond=0)
-    yesterday_8 = today_8 - datetime.timedelta(days=1)
-    ib_start = yesterday_8.strftime('%Y-%m-%d %H:%M:%S')
-    ib_end = today_8.strftime('%Y-%m-%d %H:%M:%S')
-    ob_date = now.strftime('%Y-%m-%d')
-    ob_start = ob_date + ' 00:00:00'
-    ob_end = ob_date + ' 23:59:59'
-
-    conn = get_db()
-    try:
-        ib_rows = conn.execute('''
-            SELECT ii.equipment, ii.batch_no, COUNT(*) as pkg_count,
-                   ROUND(SUM(ii.weight), 2) as total_weight
-            FROM inbound_items ii JOIN inbound_orders io ON ii.order_no = io.order_no
-            WHERE io.created_at >= ? AND io.created_at < ?
-            GROUP BY ii.equipment, ii.batch_no ORDER BY ii.equipment, ii.batch_no
-        ''', (ib_start, ib_end)).fetchall()
-        ib_total = conn.execute('''
-            SELECT COUNT(*) as pkg_count, ROUND(SUM(ii.weight), 2) as total_weight
-            FROM inbound_items ii JOIN inbound_orders io ON ii.order_no = io.order_no
-            WHERE io.created_at >= ? AND io.created_at < ?
-        ''', (ib_start, ib_end)).fetchone()
-        ob_rows = conn.execute('''
-            SELECT oo.factory, oo.trip, COUNT(*) as pkg_count,
-                   ROUND(SUM(oi.weight), 2) as total_weight
-            FROM outbound_items oi JOIN outbound_orders oo ON oi.order_no = oo.order_no
-            WHERE oo.created_at >= ? AND oo.created_at <= ?
-            GROUP BY oo.factory, oo.trip ORDER BY oo.factory, oo.trip
-        ''', (ob_start, ob_end)).fetchall()
-        ob_total = conn.execute('''
-            SELECT COUNT(DISTINCT oo.order_no) as trip_count, COUNT(*) as pkg_count,
-                   ROUND(SUM(oi.weight), 2) as total_weight
-            FROM outbound_items oi JOIN outbound_orders oo ON oi.order_no = oo.order_no
-            WHERE oo.created_at >= ? AND oo.created_at <= ?
-        ''', (ob_start, ob_end)).fetchone()
-        return jsonify({
-            'code': 200, 'ib_start': ib_start, 'ib_end': ib_end, 'ob_date': ob_date,
-            'inbound': [dict(r) for r in ib_rows],
-            'ib_total': {'pkg_count': ib_total['pkg_count'] or 0,
-                         'total_weight': ib_total['total_weight'] or 0},
-            'outbound': [dict(r) for r in ob_rows],
-            'ob_total': {'trip_count': ob_total['trip_count'] or 0,
-                         'pkg_count': ob_total['pkg_count'] or 0,
-                         'total_weight': ob_total['total_weight'] or 0}
-        })
-    except sqlite3.Error:
-        app.logger.exception('overview failed')
-        return jsonify({'code': 500, 'msg': '统计失败，请稍后重试'}), 500
 
 
 # ==================== 入库 ====================

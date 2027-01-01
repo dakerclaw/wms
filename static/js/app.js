@@ -6,6 +6,9 @@ let _factoriesLoaded = false;
 // 登录态：是否处于“首次登录必须改密”状态 / 记下待进入系统的用户信息
 let _mustChangePwd = false;
 let _pendingUser = null;
+// 当前登录用户（系统管理页据此显示个人设置与管理员页签）
+let _currentUsername = '';
+let _currentRole = '';
 
 
 
@@ -24,16 +27,12 @@ function showPage(id) {
   if (_mustChangePwd && id !== 'page-login') return;
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.getElementById(id).classList.add('active');
-  // 进入账号管理时加载列表
-  if (id === 'page-user-manage') loadUsers();
-  if (id === 'page-factory-manage') loadFactories();
+  if (id === 'page-system-manage') initSystemManagePage();
   if (id === 'page-inbound') initIbPage();
   if (id === 'page-outbound') initObPage();
   if (id === 'page-inbound-query') initIbQueryPage();
   if (id === 'page-outbound-query') initObQueryPage();
-  if (id === 'page-overview') loadOverview();
   if (id === 'page-inventory') initInventoryPage();
-  if (id === 'page-audit') loadAuditLogs(1);
 }
 
 // ===================== 仓库公共加载 =====================
@@ -143,21 +142,21 @@ async function api(method, url, body, isForm = false) {
 function _resetToLogin(msg) {
   _mustChangePwd = false;
   _pendingUser = null;
+  _currentUsername = '';
+  _currentRole = '';
   const overlay = document.getElementById('force-pwd-overlay');
   if (overlay) overlay.classList.remove('show');
   const navbar = document.getElementById('navbar');
   if (navbar) navbar.style.display = 'none';
-  const adminMenu = document.getElementById('admin-menu-card');
-  if (adminMenu) adminMenu.style.display = 'none';
   showPage('page-login');
   if (msg) showToast(msg, 'error');
 }
 
 function enterApp(username, role) {
+  _currentUsername = username || '';
+  _currentRole = role || '';
   document.getElementById('nav-username').textContent = '👤 ' + username;
   document.getElementById('navbar').style.display = '';
-  // 管理员显示账号管理菜单
-  document.getElementById('admin-menu-card').style.display = role === 'admin' ? '' : 'none';
   showPage('page-menu');
 }
 
@@ -168,7 +167,6 @@ function showForcePwdModal(username) {
   document.getElementById('force-pwd-new').value = '';
   document.getElementById('force-pwd-confirm').value = '';
   document.getElementById('navbar').style.display = 'none';
-  document.getElementById('admin-menu-card').style.display = 'none';
   showPage('page-login');
   document.getElementById('force-pwd-overlay').classList.add('show');
   setTimeout(() => {
@@ -254,81 +252,121 @@ async function submitForcePwd() {
   }
 }
 
-// ===================== 数据概览 =====================
-async function loadOverview() {
-  // 重置为加载状态
-  document.getElementById('overview-time-tip').textContent = '加载中…';
-  ['ov-ib-pkg','ov-ib-weight','ov-ob-trip','ov-ob-pkg','ov-ob-weight'].forEach(id => {
-    document.getElementById(id).textContent = '…';
+// ===================== 系统管理 =====================
+
+const SYS_ADMIN_TABS = ['users', 'factories', 'backup', 'audit'];
+
+/** 打开系统管理页：根据当前角色重置个人设置并隐藏管理员页签 */
+function initSystemManagePage() {
+  const isAdmin = _currentRole === 'admin';
+  document.querySelectorAll('.sys-admin-tab').forEach(el => {
+    el.style.display = isAdmin ? '' : 'none';
   });
-  document.getElementById('ov-ib-tbody').innerHTML = '<tr><td colspan="4" class="no-data">加载中…</td></tr>';
-  document.getElementById('ov-ob-tbody').innerHTML = '<tr><td colspan="4" class="no-data">加载中…</td></tr>';
-
-  function overviewError(msg) {
-    document.getElementById('overview-time-tip').textContent = msg;
-    ['ov-ib-pkg','ov-ib-weight','ov-ob-trip','ov-ob-pkg','ov-ob-weight'].forEach(id => {
-      document.getElementById(id).textContent = '—';
-    });
-    document.getElementById('ov-ib-tbody').innerHTML = `<tr><td colspan="4" class="no-data">${msg}</td></tr>`;
-    document.getElementById('ov-ob-tbody').innerHTML = `<tr><td colspan="4" class="no-data">${msg}</td></tr>`;
+  document.querySelectorAll('.sys-admin-pane').forEach(el => {
+    el.style.display = isAdmin ? '' : 'none';
+  });
+  const unameEl = document.getElementById('sys-profile-username');
+  if (unameEl) unameEl.textContent = _currentUsername || '';
+  const roleEl = document.getElementById('sys-profile-role');
+  if (roleEl) roleEl.textContent = isAdmin ? '管理员' : '普通用户';
+  const builtinAdmin = _currentUsername === 'admin';
+  const input = document.getElementById('sys-new-username');
+  const btn = document.getElementById('sys-username-submit');
+  const tip = document.getElementById('sys-username-tip');
+  if (input) {
+    input.value = '';
+    input.disabled = builtinAdmin;
   }
+  if (btn) btn.disabled = builtinAdmin;
+  if (tip) {
+    tip.textContent = builtinAdmin
+      ? '内置管理员账号（admin）不能修改用户名。'
+      : '修改后请使用新用户名登录；当前登录保持有效。';
+  }
+  resetOwnProfileForm();
+  switchSysTab('profile');
+}
 
+/** 切换系统管理页签（普通用户只能访问账号设置） */
+function switchSysTab(tab) {
+  if (_currentRole !== 'admin' && SYS_ADMIN_TABS.includes(tab)) tab = 'profile';
+  document.querySelectorAll('#page-system-manage .sys-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.sysTab === tab);
+  });
+  document.querySelectorAll('#page-system-manage .sys-pane').forEach(pane => {
+    pane.classList.toggle('active', pane.id === 'sys-pane-' + tab);
+  });
+  if (tab === 'users') loadUsers();
+  else if (tab === 'factories') loadFactories();
+  else if (tab === 'backup') initBackupTab();
+  else if (tab === 'audit') loadAuditLogs(1);
+}
+
+function resetOwnProfileForm() {
+  ['sys-new-username', 'sys-pwd-old', 'sys-pwd-new', 'sys-pwd-confirm'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+}
+
+let _changeUsernameBusy = false;
+async function changeOwnUsername() {
+  if (_changeUsernameBusy) return;
+  if (_currentUsername === 'admin') { showToast('内置管理员账号不能修改用户名', 'error'); return; }
+  const input = document.getElementById('sys-new-username');
+  const newUsername = (input ? input.value : '').trim();
+  if (!newUsername) { showToast('请输入新用户名', 'error'); return; }
+  if (newUsername === _currentUsername) { showToast('新用户名与原用户名相同', 'error'); return; }
+  if (newUsername.length > 64) { showToast('用户名不能超过 64 个字符', 'error'); return; }
+  _changeUsernameBusy = true;
+  const btn = document.getElementById('sys-username-submit');
+  if (btn) btn.disabled = true;
   try {
-    const res = await api('GET', '/api/overview');
-    if (res.code === 403) {
-      overviewError('无权限：仅管理员可查看概览数据');
-      return;
-    }
-    if (res.code !== 200) {
-      overviewError(res.msg || '数据加载失败，请刷新重试');
-      showToast(res.msg || '概览数据加载失败', 'error');
-      return;
-    }
-
-    // 时间范围提示
-    document.getElementById('overview-time-tip').innerHTML =
-      `📥 入库统计区间：<strong>${res.ib_start}</strong> ~ <strong>${res.ib_end}</strong>&nbsp;&nbsp;` +
-      `📤 出库统计日期：<strong>${res.ob_date}</strong>`;
-
-    // 汇总数字
-    document.getElementById('ov-ib-pkg').textContent    = res.ib_total.pkg_count;
-    document.getElementById('ov-ib-weight').textContent = res.ib_total.total_weight ?? 0;
-    document.getElementById('ov-ob-trip').textContent   = res.ob_total.trip_count;
-    document.getElementById('ov-ob-pkg').textContent    = res.ob_total.pkg_count;
-    document.getElementById('ov-ob-weight').textContent = res.ob_total.total_weight ?? 0;
-
-    // 入库明细表
-    const ibTbody = document.getElementById('ov-ib-tbody');
-    if (!res.inbound.length) {
-      ibTbody.innerHTML = '<tr><td colspan="4" class="no-data">该时段暂无入库记录</td></tr>';
+    const res = await api('POST', '/api/change-username', { new_username: newUsername });
+    if (res.code === 200) {
+      _currentUsername = res.username || newUsername;
+      const nav = document.getElementById('nav-username');
+      if (nav) nav.textContent = '👤 ' + _currentUsername;
+      const shown = document.getElementById('sys-profile-username');
+      if (shown) shown.textContent = _currentUsername;
+      if (input) input.value = '';
+      showToast('用户名修改成功', 'success');
     } else {
-      ibTbody.innerHTML = res.inbound.map(r => `
-        <tr>
-          <td>${escHtml(r.equipment)}</td>
-          <td>${escHtml(r.batch_no)}</td>
-          <td><strong>${r.pkg_count}</strong></td>
-          <td><strong>${r.total_weight}</strong></td>
-        </tr>
-      `).join('');
+      showToast(res.msg || '用户名修改失败', 'error');
     }
+  } finally {
+    _changeUsernameBusy = false;
+    if (btn) btn.disabled = (_currentUsername === 'admin');
+  }
+}
 
-    // 出库明细表
-    const obTbody = document.getElementById('ov-ob-tbody');
-    if (!res.outbound.length) {
-      obTbody.innerHTML = '<tr><td colspan="4" class="no-data">今日暂无出库记录</td></tr>';
+let _changeOwnPwdBusy = false;
+async function changeOwnPassword() {
+  if (_changeOwnPwdBusy) return;
+  const oldPwd = (document.getElementById('sys-pwd-old').value || '').trim();
+  const newPwd = (document.getElementById('sys-pwd-new').value || '').trim();
+  const confirmPwd = (document.getElementById('sys-pwd-confirm').value || '').trim();
+  if (!oldPwd || !newPwd || !confirmPwd) { showToast('请填写完整的密码信息', 'error'); return; }
+  if (newPwd.length < 6) { showToast('新密码长度至少 6 位', 'error'); return; }
+  if (newPwd === oldPwd) { showToast('新密码不能与原密码相同', 'error'); return; }
+  if (newPwd !== confirmPwd) { showToast('两次输入的新密码不一致', 'error'); return; }
+  _changeOwnPwdBusy = true;
+  const btn = document.getElementById('sys-pwd-submit');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('POST', '/api/change-password', { old_password: oldPwd, new_password: newPwd });
+    if (res.code === 200) {
+      ['sys-pwd-old', 'sys-pwd-new', 'sys-pwd-confirm'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      showToast('密码修改成功', 'success');
     } else {
-      obTbody.innerHTML = res.outbound.map(r => `
-        <tr>
-          <td>${escHtml(r.factory)}</td>
-          <td>${escHtml(r.trip)}</td>
-          <td><strong>${r.pkg_count}</strong></td>
-          <td><strong>${r.total_weight}</strong></td>
-        </tr>
-      `).join('');
+      showToast(res.msg || '密码修改失败', 'error');
     }
-  } catch (e) {
-    overviewError('请求失败，请检查网络后重试');
-    showToast('请求失败，请重试', 'error');
+  } finally {
+    _changeOwnPwdBusy = false;
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1894,18 +1932,13 @@ function closeGenericConfirm() {
 // ===================== 数据库备份管理 =====================
 let backupFilterDate = '';  // 当前查询筛选日期
 
-function openBackupModal() {
+function initBackupTab() {
   backupFilterDate = '';
   document.getElementById('backup-query-date').value = '';
   document.getElementById('backup-delete-btn').style.display = 'none';
   document.getElementById('backup-result-tip').style.display = 'none';
   document.getElementById('backup-list-title').textContent = '现有备份文件';
-  document.getElementById('backup-overlay').classList.add('show');
   loadBackupList();
-}
-
-function closeBackupModal() {
-  document.getElementById('backup-overlay').classList.remove('show');
 }
 
 function _formatSize(bytes) {

@@ -348,6 +348,29 @@ select.form-control { appearance: none; background-image: url("data:image/svg+xm
 .tag-admin { background: #e6f4ff; color: #1677ff; padding: 2px 8px; border-radius: 10px; font-size: 12px; }
 .tag-user { background: #f6ffed; color: #52c41a; padding: 2px 8px; border-radius: 10px; font-size: 12px; }
 
+/* ===== 系统管理 ===== */
+.sys-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.sys-tab {
+  background: #fff;
+  border: 1px solid #d9d9d9;
+  color: #555;
+  border-radius: 8px;
+  padding: 10px 20px;
+  font-size: 14px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all .2s;
+}
+.sys-tab:hover { border-color: #2d6a9f; color: #2d6a9f; }
+.sys-tab.active { background: #1a3a5c; border-color: #1a3a5c; color: #fff; font-weight: 500; }
+.sys-pane { display: none; }
+.sys-pane.active { display: block; }
+
 /* ===== 提示消息 ===== */
 .toast {
   position: fixed;
@@ -625,52 +648,10 @@ select.form-control { appearance: none; background-image: url("data:image/svg+xm
 
   /* 账号管理 */
   .tag-admin, .tag-user { font-size: 11px; padding: 1px 6px; }
-}
 
-/* ===== 数据概览 ===== */
-.overview-time-tip {
-  font-size: 13px;
-  color: #666;
-  background: #f0f4fa;
-  border-left: 3px solid #2d6a9f;
-  padding: 8px 14px;
-  border-radius: 0 6px 6px 0;
-  margin-bottom: 16px;
-  line-height: 1.7;
-}
-.overview-stat-row {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
-}
-.overview-stat-card {
-  flex: 1;
-  min-width: 120px;
-  background: #fff;
-  border-radius: 8px;
-  padding: 16px 18px;
-  box-shadow: 0 1px 4px rgba(0,0,0,.08);
-  text-align: center;
-}
-.overview-stat-label {
-  font-size: 12px;
-  color: #888;
-  margin-bottom: 8px;
-}
-.overview-stat-num {
-  font-size: 28px;
-  font-weight: 700;
-  color: #1a3a5c;
-  line-height: 1;
-}
-
-/* --- 概览移动端适配 --- */
-@media (max-width: 600px) {
-  .overview-stat-row { gap: 8px; }
-  .overview-stat-card { min-width: calc(50% - 4px); padding: 12px; }
-  .overview-stat-num { font-size: 22px; }
-  .overview-stat-label { font-size: 11px; }
+  /* 系统管理页签 */
+  .sys-tabs { gap: 8px; margin-bottom: 14px; }
+  .sys-tab { flex: 1 1 calc(50% - 4px); padding: 9px 10px; font-size: 13px; }
 }
 
 /* --- 超小屏（≤380px） --- */
