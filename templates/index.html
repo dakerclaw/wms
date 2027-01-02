@@ -39,7 +39,7 @@
         </div>
         <div class="form-group">
           <label>密码</label>
-          <input type="password" class="form-control" id="login-password" placeholder="请输入密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+          <input type="password" class="form-control no-uppercase" id="login-password" placeholder="请输入密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
         </div>
         <button class="btn btn-primary btn-block" id="login-btn" style="margin-top:8px;" onclick="doLogin()">登 录</button>
       </div>
@@ -773,15 +773,15 @@
         <div class="form-row">
           <div class="form-group">
             <label>原密码</label>
-            <input type="password" class="form-control" id="sys-pwd-old" autocomplete="current-password" placeholder="请输入原密码">
+            <input type="password" class="form-control no-uppercase" id="sys-pwd-old" autocomplete="current-password" placeholder="请输入原密码">
           </div>
           <div class="form-group">
             <label>新密码（至少 6 位）</label>
-            <input type="password" class="form-control" id="sys-pwd-new" autocomplete="new-password" placeholder="请输入新密码">
+            <input type="password" class="form-control no-uppercase" id="sys-pwd-new" autocomplete="new-password" placeholder="请输入新密码">
           </div>
           <div class="form-group">
             <label>确认新密码</label>
-            <input type="password" class="form-control" id="sys-pwd-confirm" autocomplete="new-password" placeholder="请再次输入新密码" onkeydown="if(event.key==='Enter')changeOwnPassword()">
+            <input type="password" class="form-control no-uppercase" id="sys-pwd-confirm" autocomplete="new-password" placeholder="请再次输入新密码" onkeydown="if(event.key==='Enter')changeOwnPassword()">
           </div>
         </div>
         <div class="query-actions" style="display:flex;justify-content:flex-end;margin-top:4px;gap:8px;">
@@ -802,7 +802,7 @@
           </div>
           <div class="form-group">
             <label>初始密码 <span style="color:red">*</span></label>
-            <input type="password" class="form-control" id="um-password" placeholder="至少 6 位，首次登录须修改" autocomplete="new-password">
+            <input type="password" class="form-control no-uppercase" id="um-password" placeholder="至少 6 位，首次登录须修改" autocomplete="new-password">
           </div>
           <div class="form-group">
             <label>角色</label>
@@ -980,7 +980,7 @@
       </div>
       <div class="form-group">
         <label>重置密码（留空不修改）</label>
-        <input type="password" class="form-control" id="edit-pwd" placeholder="至少 6 位；重置后下次登录须修改" autocomplete="new-password">
+        <input type="password" class="form-control no-uppercase" id="edit-pwd" placeholder="至少 6 位；重置后下次登录须修改" autocomplete="new-password">
       </div>
       <div class="form-group">
         <label>角色</label>
@@ -1062,15 +1062,15 @@
     </p>
     <div class="form-group" style="margin-top:16px;">
       <label>原密码</label>
-      <input type="password" class="form-control" id="force-pwd-old" autocomplete="current-password" placeholder="请输入当前密码">
+      <input type="password" class="form-control no-uppercase" id="force-pwd-old" autocomplete="current-password" placeholder="请输入当前密码">
     </div>
     <div class="form-group">
       <label>新密码（至少 6 位）</label>
-      <input type="password" class="form-control" id="force-pwd-new" autocomplete="new-password" placeholder="请输入新密码">
+      <input type="password" class="form-control no-uppercase" id="force-pwd-new" autocomplete="new-password" placeholder="请输入新密码">
     </div>
     <div class="form-group">
       <label>确认新密码</label>
-      <input type="password" class="form-control" id="force-pwd-confirm" autocomplete="new-password" placeholder="请再次输入新密码" onkeydown="if(event.key==='Enter')submitForcePwd()">
+      <input type="password" class="form-control no-uppercase" id="force-pwd-confirm" autocomplete="new-password" placeholder="请再次输入新密码" onkeydown="if(event.key==='Enter')submitForcePwd()">
     </div>
     <div class="modal-actions" style="display:flex;gap:12px;margin-top:20px;justify-content:flex-end;">
       <button class="btn btn-default" onclick="logout()">退出登录</button>

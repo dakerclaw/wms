@@ -554,6 +554,12 @@ Root 方式额外生成 `/etc/wms/wms.env`（0600）存放监听地址、worker 
 
 ## 改动记录
 
+### 2027-01-02 修复登录密码输入被强制大写
+
+- 登录页与所有密码输入框（登录密码、账号设置原密码/新密码/确认密码、账号管理密码、编辑账号密码、首次登录强制改密弹窗）统一加上 `no-uppercase` 类。
+- `static/css/style.css` 新增 `input[type="password"] { text-transform: none !important; }`，彻底禁止全局 `.form-control` 的大写样式作用于密码框。
+- `tools/check_system_manage_ui.mjs` 增加密码框不被大写的回归断言。
+
 ### 2027-01-01 去掉数据概览并新增系统管理页面
 
 - 移除「数据概览」主菜单入口与 `page-overview` 页面，后端 `/api/overview` 接口一并移除，清理对应前端逻辑与样式。

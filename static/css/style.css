@@ -86,6 +86,9 @@ body {
 }
 .form-control:focus { border-color: #2d6a9f; box-shadow: 0 0 0 2px rgba(45,106,159,.12); }
 .no-uppercase { text-transform: none !important; }
+/* 密码输入框一律保持原样，禁止继承 form-control 的大写样式 */
+input[type="password"],
+input[type="password"].form-control { text-transform: none !important; }
 select.form-control { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23666' stroke-width='1.5' fill='none'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; padding-right: 32px; }
 
 /* ===== Radio 单选组 ===== */
