@@ -1186,9 +1186,7 @@ function showObDetail(orderNo) {
   tbody.innerHTML = order.items.map((item, i) => `
     <tr>
       <td>${i + 1}</td>
-      <td class="pc-only">${escHtml(item.batch_no)}</td>
-      <td class="pc-only">${escHtml(item.equipment)}</td>
-      <td class="pc-only">${escHtml(item.package_no)}</td>
+      <td>${escHtml(order.order_no)}</td>
       <td>${escHtml(item.list_no)}</td>
       <td>${escHtml(item.weight)}</td>
     </tr>
@@ -1205,8 +1203,8 @@ function exportOutboundDetail() {
   const orderNo = document.getElementById('ob-detail-order-no').textContent;
   const order = lastObOrderMap[orderNo];
   if (!order || !order.items.length) { showToast('无数据可导出', 'error'); return; }
-  const headers = ['序号', '物料批号', '设备', '包号', '清单包号', '重量(kg)'];
-  const rows = order.items.map((item, i) => [i + 1, item.batch_no, item.equipment, item.package_no, item.list_no, item.weight]);
+  const headers = ['序号', '出库单号', '清单包号', '重量（kg）'];
+  const rows = order.items.map((item, i) => [i + 1, order.order_no, item.list_no, item.weight]);
   if (downloadXLSX(`出库单_${orderNo}.xlsx`, headers, rows)) showToast('导出成功', 'success');
 }
 
@@ -1336,7 +1334,7 @@ async function initInventoryPage() {
   document.getElementById('ist-list-no').value = '';
   lastInvQueryData = [];
   document.getElementById('inv-list-card').style.display = 'none';
-  document.getElementById('inv-tbody').innerHTML = '<tr><td colspan="9" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
+  document.getElementById('inv-tbody').innerHTML = '<tr><td colspan="7" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
   document.getElementById('inv-count').textContent = '';
   _resetInvStatsView();
 }
@@ -1350,7 +1348,7 @@ async function queryInventory() {
   const countEl = document.getElementById('inv-count');
   if (res.code !== 200) {
     lastInvQueryData = [];
-    tbody.innerHTML = `<tr><td colspan="9" class="no-data">查询失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="no-data">查询失败：${escHtml(res.msg || '未知错误')}</td></tr>`;
     countEl.textContent = '';
     return;
   }
@@ -1360,7 +1358,7 @@ async function queryInventory() {
   const truncated = !!res.truncated || total > data.length;
   if (!data.length) {
     countEl.textContent = '';
-    tbody.innerHTML = '<tr><td colspan="9" class="no-data">暂无库存记录</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="no-data">暂无库存记录</td></tr>';
     return;
   }
   countEl.textContent = truncated
@@ -1372,8 +1370,6 @@ async function queryInventory() {
   tbody.innerHTML = data.map(item => `
     <tr>
       <td>${escHtml(item.batch_no)}</td>
-      <td>${escHtml(item.equipment)}</td>
-      <td>${escHtml(item.package_no)}</td>
       <td>${escHtml(item.list_no)}</td>
       <td>${escHtml(item.weight)}</td>
       <td>${escHtml(item.factory)}</td>
@@ -1386,9 +1382,9 @@ async function queryInventory() {
 
 function exportInventory() {
   if (!lastInvQueryData.length) { showToast('暂无数据可导出，请先查询', 'error'); return; }
-  const headers = ['物料批次', '设备', '包号', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
+  const headers = ['物料批次', '清单包号', '质量（kg）', '仓库', '包装形式', '入库时间'];
   const rows = lastInvQueryData.map(r => [
-    r.batch_no, r.equipment, r.package_no, r.list_no, r.weight,
+    r.batch_no, r.list_no, r.weight,
     r.factory, r.package_type || '', r.inbound_time || ''
   ]);
   if (downloadXLSX(`库存查询_${_todayLocal()}.xlsx`, headers, rows)) showToast('导出成功', 'success');
@@ -1518,7 +1514,7 @@ function clearInvStatsQuery() {
   lastInvQueryData = [];
   document.getElementById('inv-list-card').style.display = 'none';
   document.getElementById('inv-tbody').innerHTML =
-    '<tr><td colspan="9" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
+    '<tr><td colspan="7" class="no-data">请设置条件后点击「查询」按钮</td></tr>';
   document.getElementById('inv-count').textContent = '';
   lastInvStatsQuery = { date_start: '', date_end: '', factory: '', equipment: '', list_no: '' };
   _resetInvStatsView();
